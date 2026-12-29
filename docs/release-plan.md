@@ -4,7 +4,7 @@ Help shader authors work in JetBrains IDEs with the same confidence they expect 
 
 **Each stage ships as its own release.** Finish one version before starting the next. Deliver a local Windows x64 beta for the developer to test. Wait for the developer to say **“make release”** for that version before preparing its stable distribution or pushing commits.
 
-**From 1.4.0 onward, Windows x64 is the fully tested platform.** Windows ARM64, Linux x64, Linux ARM64, macOS Intel and macOS Apple Silicon are experimental. Keep that label in the release notes and download list even when their command-line tests pass. Only build and distribute a native target if JetBrains provides a compatible IDE for that OS and CPU. Check the [official downloads](https://www.jetbrains.com/idea/download/other/) at every release.
+**From 1.4.0 onward, each stable release ships one universal ZIP.** GitHub and JetBrains Marketplace use the same installer. Windows x64 is the fully tested platform. Windows ARM64, Linux x64, Linux ARM64, macOS Intel and macOS Apple Silicon are experimental. Keep that label in the release notes and installation guide even when their command-line tests pass. Only build and distribute a native target if JetBrains provides a compatible IDE for that OS and CPU. Check the [official downloads](https://www.jetbrains.com/idea/download/other/) at every release.
 
 **GLSL `#include` support is optional and off by default from 1.4 onward.** Developers enable it in project settings. The rule applies to every feature in this plan, including embedded shaders and previews.
 
@@ -14,7 +14,7 @@ This is the proposed breakdown of the [original 1.4 draft](plan-1.4.md) and the 
 
 | Release | What ships | Proof required in addition to the common release checks |
 | --- | --- | --- |
-| 1.4.0 | Optional includes, consistent contexts, safe edits, macro hover and five experimental native targets | Test cross-pipeline edits on Windows x64. Check each experimental installer without an IDE after approval. |
+| 1.4.0 | Optional includes, consistent contexts, safe edits, macro hover and five experimental native targets | Test cross-pipeline edits on Windows x64. Check each experimental library in the universal installer without an IDE after approval. |
 | 1.5.0 | Eight configurable inspections and compiler quick fixes | Preview, apply, suppress and undo fixes in real IDEs. |
 | 1.6.0 | Type-aware completion and Introduce Local Variable | Completion, hints, docs and navigation agree on the selected symbol. |
 | 1.7.0 | Preprocessed source and variant comparison | Verify expanded text against the compiler and navigate back to source. |
@@ -39,13 +39,13 @@ Keep the IntelliJ Platform 261+ and Java 21 bytecode baseline. Preserve the loca
 
 4. **Check the experimental targets first.** Starting with 1.4.0, use the approved Windows code to prepare a versioned candidate on a release branch. Build and test the five ports to the extent possible using the [experimental platform checks](#experimental-platform-checks). Use command-line tools only. Do not install or run JetBrains IDEs on those platforms. Record what ran, what could only be inspected and what was unavailable.
 5. **Fix and verify.** Resolve reproducible failures and rerun the relevant tests. Recheck shared changes on Windows x64. Missing hardware or toolchains are documented coverage gaps. They do not block a verified Windows x64 release. Do not distribute a known-broken binary or claim support was tested where no test ran.
-6. **Prepare the stable distribution.** Finalize the version, change notes, migration guidance and platform status. Preserve the checked ZIPs unless a fix requires a rebuild. Run the full Windows x64 checks on the stable package. Recheck the experimental artifacts against the final source and version within the same testing limits.
-7. **Distribute and push.** Follow [Testing and releasing](releasing.md). Copy the checked ZIPs and checksums to `dist`, commit the scoped changes, push the release commits and publish the release artifacts. Verify downloaded hashes and record the source revision, test reports and remaining experimental gaps.
+6. **Prepare the stable distribution.** Finalize the version, change notes, migration guidance and platform status. Assemble the tested libraries with one plugin JAR. Run the full Windows x64 checks on the staged universal ZIP. Exercise that exact ZIP from the command line on each supported target.
+7. **Distribute and push.** Follow [Testing and releasing](releasing.md). Keep one verified ZIP and checksum for the new version in `dist`, commit and push the release changes, then publish that ZIP and its `SHA256SUMS` file. Verify the downloaded hash and record the source revision, test reports and remaining experimental gaps.
 8. **Close the stage.** Record the release date and results before starting the next stage. Apply the same beta and approval process to subsequent minor and patch releases. Approval applies to one version.
 
-## 1.4.0 — Optional includes, reliable editing and native packages
+## 1.4.0 — Optional includes, reliable editing and universal installer
 
-Version 1.4.0 shipped on 30 December 2026 after the [Windows x64 beta](beta-1.4.md) and developer approval. This stage includes native packages for five additional platforms. See the [release record](release-1.4.0.md) for results and limitations. The next stage is 1.5.0, starting with a Windows x64 beta.
+Version 1.4.0 shipped on 30 December 2026 after the [Windows x64 beta](beta-1.4.md) and developer approval. The universal installer includes native libraries for five additional platforms. See the [release record](release-1.4.0.md) for results and limitations. The next stage is 1.5.0, starting with a Windows x64 beta.
 
 ### Project setting
 
@@ -105,7 +105,7 @@ void main() {
 
 ### Native platform support
 
-Select the library matching the IDE runtime. All packages share the same Java code and compiler sources. Only the platform dependencies and native library differ.
+The plugin chooses a library using the IDE JVM’s OS and architecture. A single ZIP contains all supported binaries, the shared Java code and one set of notices. Keep the shared descriptor free of platform restrictions.
 
 | Target | Status | Native library | When to test |
 | --- | --- | --- | --- |
@@ -118,7 +118,7 @@ Select the library matching the IDE runtime. All packages share the same Java co
 
 ### Native loader and packaging
 
-- [x] Keep the existing Windows x64 ZIP name and native path compatible with 1.3.1. Select the JVM platform in [NativeCompiler](../native-bridge/src/main/java/com/glslsupport/bridge/NativeCompiler.java).
+- [x] Keep the 1.3.1 Windows x64 native path. Publish one `GLSL-Support-OpenGL-Vulkan-<version>.zip` per stable release. Select the JVM platform in [NativeCompiler](../native-bridge/src/main/java/com/glslsupport/bridge/NativeCompiler.java).
 - [x] Keep one [C ABI](../native/include/glsl_support.h), JNI interface, compiler revision and shader fixture set. Preserve opt-in includes, stage settings and pipeline macros across upgrades.
 - [x] Test Windows x64 loading, targeted diagnostics for an unavailable or incompatible library, clean installation, upgrade, restart and the complete Windows suite. Deliver the local beta and wait for **“make release”** before building or testing any other target.
 
@@ -126,11 +126,11 @@ Select the library matching the IDE runtime. All packages share the same Java co
 
 Repeat these checks after release approval for 1.4.0 and every subsequent version. Windows x64 is the only target for installed IDE tests. Use available native tools, cross-compilers, WSL or existing authorized runners. Record which environment produced each result. Run [check-ide-targets.py](../scripts/check-ide-targets.py) against the JetBrains release catalog before starting. Omit targets without a matching IDE build for the supported platform baseline.
 
-- [x] **Build each available target.** Adapt [CMake](../native/CMakeLists.txt), JNI headers and library exports to the target. Keep separate build directories. Use matching OS and CPU metadata, library paths and filenames in [packaging](../scripts/native_package.py) and [archive validation](../scripts/check-distribution.py). Keep the platform restrictions accurate for each ZIP.
+- [x] **Build each available target.** Adapt [CMake](../native/CMakeLists.txt), JNI headers and library exports to the target. Keep separate build directories. Use matching OS and CPU headers, library paths and filenames in [packaging](../scripts/native_package.py) and [archive validation](../scripts/check-distribution.py). Check the full set of libraries and reject partial archives.
 - [x] **Select the right native library.** Match the architecture of the running JVM, including x64 and ARM64 aliases. Check that a missing library, wrong architecture or mismatched ABI reports the requested platform and keeps language editing available. Never load a different target as a fallback.
 - [x] **Inspect every binary produced.** Verify the PE, ELF or Mach-O format, architecture, exported entry points, runtime dependencies, notices, plugin descriptor and SHA-256. Record any macOS signing or loading limitations. A cross-build or binary inspection alone provides no runtime result.
 - [x] **Run what the environment supports.** Where execution is possible, run the native tests and a standalone JVM test against the packaged library. Exercise shader checks, linking, tracing, layout and SPIR-V generation with valid and invalid shaders, include toggles, Unicode paths, and LF and CRLF input. Use Linux x64 under WSL when available. Skip all in-IDE tests on experimental targets.
-- [x] **Record one result per platform.** State whether the binary was built, inspected, loaded and exercised. Give the reason for each missing check, distinguish emulated runs from native runs, and list the exact artifact and checksum if distributed. Omit unavailable packages and keep all five targets labeled experimental.
+- [x] **Record one result per platform.** State whether the binary was built, inspected, loaded and exercised. Give the reason for each missing check, distinguish emulated runs from native runs, and record the universal archive checksum. Remove unsupported targets from the build and verification matrix before packaging. Keep the five ports labeled experimental.
 
 ## 1.5.0 — Inspections and Alt+Enter
 
@@ -268,7 +268,7 @@ Keep one record per version alongside the [release reports](releasing.md). A pat
 | --- | --- |
 | Candidate | Version, source revision, ZIP, SHA-256, platform and build environment |
 | Developer approval | Windows x64 beta tested, feedback addressed and explicit “make release” instruction for this version |
-| Experimental platforms from 1.4.0 | One row per OS and CPU, build and inspection results, runtime environment, commands, limitations, archive and checksum. In-IDE testing is out of scope. |
+| Experimental platforms from 1.4.0 | One row per OS and CPU, build and inspection results, runtime environment, commands, limitations and the shared installer checksum. In-IDE testing is out of scope. |
 | Coverage | Exact test hosts, commands, fixtures, pass and fail counts, skips, benchmark comparison and report links |
 | Fixes | Reproduction, cause, correction, regression test, focused retest and final full-suite result |
 | Release | Distribution location, verified download hash, clean install, upgrade result, closure date and next stage |

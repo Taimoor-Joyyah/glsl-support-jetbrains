@@ -4,20 +4,16 @@ Edit OpenGL and Vulkan shaders in **JetBrains IDEs 2026.1 and later**. The plugi
 
 ## Installation
 
-Choose the package for your **IDE runtime** in **Help → About**. For example, if you run an Intel IDE on an Apple Silicon Mac, use the Intel ZIP. Use **Settings → Plugins → ⚙ → Install Plugin from Disk** and select the ZIP without unpacking it. Restart the IDE.
+[**Download GLSL Support 1.4.0 — universal ZIP**](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/releases/download/v1.4.0/GLSL-Support-OpenGL-Vulkan-1.4.0.zip) · [SHA-256](dist/SHA256SUMS) · [Release notes and tests](docs/release-1.4.0.md)
 
-| IDE runtime | 1.4.0 installer | Testing |
-| --- | --- | --- |
-| Windows x64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-windows-x86_64.zip?raw=true) | Fully tested, including installed IDEs |
-| Windows ARM64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-windows-arm64.zip?raw=true) | Experimental, command-line tests only |
-| Linux x64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-linux-x86_64.zip?raw=true) | Experimental, command-line tests only |
-| Linux ARM64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-linux-arm64.zip?raw=true) | Experimental, command-line tests only |
-| macOS Intel | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-mac-x86_64.zip?raw=true) | Experimental, command-line tests only |
-| macOS Apple Silicon | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-mac-arm64.zip?raw=true) | Experimental, command-line tests only |
+Choose **Settings → Plugins → ⚙ → Install Plugin from Disk**, select the ZIP without unpacking it and restart. The same installer works on all six targets. The plugin selects the native compiler for the operating system and CPU of the running IDE. For example, an Intel IDE running on Apple Silicon loads the Intel library.
 
-[SHA-256 checksums](dist/SHA256SUMS) · [1.4.0 release notes and test results](docs/release-1.4.0.md)
+| IDE runtime | Coverage |
+| --- | --- |
+| Windows x64 | Fully tested, including installed IDEs |
+| Windows ARM64, Linux x64 and ARM64, macOS Intel and Apple Silicon | Experimental, command-line tests only |
 
-The five experimental packages have no in-IDE test coverage. macOS builds use ad hoc signatures and have no Apple notarization. Linux requires glibc and the system C++ runtime.
+Linux requires glibc and the system C++ runtime. Both macOS libraries use ad hoc signatures and have no Apple notarization.
 
 **Upgrading to 1.4.0?** GLSL `#include` support starts off in new projects and on upgrade from 1.3.1, including projects with existing search paths. Turn on **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support** and click **Apply**. Your saved directories stay in place. An active include also offers **Open Include Settings** from **Alt+Enter**. [How header search works](docs/project-settings.md#includes)
 
@@ -55,7 +51,7 @@ For the Windows build and full IDE tests, use Windows x64, PowerShell 7, JDK 25,
 .\gradlew.bat checkAll --continue
 ```
 
-For the other targets, see [native build and verification instructions](docs/releasing.md#native-release-packages). The installable ZIP is written to `build/distributions/`. The full suite exercises C++ compiler behavior, Java editing and JNI, installed IDE workflows, Khronos source and cache integrity, an offline Chromium render of every page and JetBrains Plugin Verifier. Node.js 22 or newer and Chrome or Edge are required for the browser checks. [Test and release instructions](docs/releasing.md)
+Stable builds write one universal ZIP to `build/distributions/`. Local builds combine the current Java code and Windows x64 DLL with the other five libraries from the same verified version in `dist/`. Betas stay local and Windows x64 only. See [native build and verification instructions](docs/releasing.md#native-release-packages) to start a new stable version. The full suite exercises C++ compiler behavior, Java editing and JNI, installed IDE workflows, Khronos source and cache integrity, an offline Chromium render of every page and JetBrains Plugin Verifier. Node.js 22 or newer and Chrome or Edge are required for the browser checks. [Test and release instructions](docs/releasing.md)
 
 ## License, development and support
 

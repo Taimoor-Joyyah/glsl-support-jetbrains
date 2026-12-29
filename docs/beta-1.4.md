@@ -60,7 +60,7 @@ Indexing and checks after a header edit took longer. Only one of the 64 shaders 
 
 ## Release status
 
-The developer approved 1.4.0 after this beta. See the [1.4.0 release record](release-1.4.0.md) for the final packages, checksums and experimental platform coverage. These measurements and the hash below apply to the earlier Windows beta only.
+The developer approved 1.4.0 after this beta. See the [1.4.0 release record](release-1.4.0.md) for the universal installer, checksum and experimental platform coverage. These measurements and the hash below apply to the earlier Windows beta only.
 
 ## Build details
 
