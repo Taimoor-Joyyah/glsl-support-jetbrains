@@ -1,0 +1,33 @@
+name: Publish verified installers
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tagged commit, IDE availability, packages and hashes
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          curl -fsSL --retry 3 'https://data.services.jetbrains.com/products/releases?code=IIU,CL,PCP&latest=true&type=release' -o "$RUNNER_TEMP/ides.json"
+          python3 scripts/check-ide-targets.py "$RUNNER_TEMP/ides.json"
+          python3 scripts/stage-native.py --verify
+      - name: Publish the checked ZIPs and their SHA-256 list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/release-$version.md"
+          test -s "$notes"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "GLSL Support $version" \
+            --notes-file "$notes" build/release/*.zip build/release/SHA256SUMS

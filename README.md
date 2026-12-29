@@ -1,10 +1,25 @@
 # GLSL Support (OpenGL/Vulkan)
 
-Edit OpenGL and Vulkan shaders in JetBrains IDEs on **Windows x64, 2026.1 or later**. The plugin runs glslang and SPIRV-Tools locally. Shader editing, compilation, navigation and refactoring work without an LSP server or LSP4IJ.
+Edit OpenGL and Vulkan shaders in **JetBrains IDEs 2026.1 and later**. The plugin runs glslang and SPIRV-Tools locally. Shader editing, compilation, navigation and refactoring work without an LSP server or LSP4IJ.
 
 ## Installation
 
-Download the Windows x64 ZIP, then choose **Settings → Plugins → ⚙ → Install Plugin from Disk** and restart the IDE. The Windows compiler and its C++ runtime are included. Existing projects using GLSL Analyzer can import compatible settings and variants when first opened. [Download version 1.3.1](dist/GLSL-Support-OpenGL-Vulkan-1.3.1-windows-x86_64.zip?raw=true) · [SHA-256 checksums](dist/SHA256SUMS)
+Choose the package for your **IDE runtime** in **Help → About**. For example, if you run an Intel IDE on an Apple Silicon Mac, use the Intel ZIP. Use **Settings → Plugins → ⚙ → Install Plugin from Disk** and select the ZIP without unpacking it. Restart the IDE.
+
+| IDE runtime | 1.4.0 installer | Testing |
+| --- | --- | --- |
+| Windows x64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-windows-x86_64.zip?raw=true) | Fully tested, including installed IDEs |
+| Windows ARM64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-windows-arm64.zip?raw=true) | Experimental, command-line tests only |
+| Linux x64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-linux-x86_64.zip?raw=true) | Experimental, command-line tests only |
+| Linux ARM64 | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-linux-arm64.zip?raw=true) | Experimental, command-line tests only |
+| macOS Intel | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-mac-x86_64.zip?raw=true) | Experimental, command-line tests only |
+| macOS Apple Silicon | [Download ZIP](dist/GLSL-Support-OpenGL-Vulkan-1.4.0-mac-arm64.zip?raw=true) | Experimental, command-line tests only |
+
+[SHA-256 checksums](dist/SHA256SUMS) · [1.4.0 release notes and test results](docs/release-1.4.0.md)
+
+The five experimental packages have no in-IDE test coverage. macOS builds use ad hoc signatures and have no Apple notarization. Linux requires glibc and the system C++ runtime.
+
+**Upgrading to 1.4.0?** GLSL `#include` support starts off in new projects and on upgrade from 1.3.1, including projects with existing search paths. Turn on **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support** and click **Apply**. Your saved directories stay in place. An active include also offers **Open Include Settings** from **Alt+Enter**. [How header search works](docs/project-settings.md#includes)
 
 ## Working with shaders
 
@@ -15,12 +30,13 @@ Download the Windows x64 ZIP, then choose **Settings → Plugins → ⚙ → Ins
 | Validate unsaved code | glslang reports errors and warnings for the selected stage and target, including invalid vector swizzles. The default delay is six seconds after the last edit. Choose immediate validation or a five- to ten-second delay in GLSL Support settings. |
 | Configure compilation | **Languages & Frameworks → GLSL Support** manages target overrides, includes and ordered macros. **Shader Variants** selects the active stage, profile and definitions. New variants default to the core profile. |
 | Choose an editing context | Click the GLSL status-bar selector. **Auto** uses a unique matching pipeline stage for a shader or shared header. Choose a stage explicitly when a file belongs to several pipelines. |
+| Investigate an error | Use **Alt+Enter** to open the failing line, inspect its include chain or switch to the failing shader context. Saving checks the standalone variants and the selected pipeline stage. |
 | Link shader stages | Run **Validate** or **Validate All** in **GLSL Pipelines**. Expand an error in **GLSL Inspector** and open a source location with Enter or a double-click. The original compiler log is available below the results. |
 | Trace compilation | **Show Include and Macro Trace** lists resolved includes, macro origins and conditional branches. Choose a second variant to see its differences alongside the first. |
 | Inspect and export | **Show GLSL Block Layout** displays offsets, padding and strides. **Show SPIR-V** opens validated disassembly with source navigation. Use **Export SPIR-V…** to save the displayed OpenGL or Vulkan module. |
 | Create and refactor | **New → GLSL Shader or Header** includes stage templates and guarded headers. GLSL Live Templates, folding and Structure help with editing. **Inline GLSL Local Variable** and **Extract GLSL Function** preview supported edits before applying them. |
 
-The project settings guide includes a tested XML example for sharing targets, includes, variants and pipelines with your team. [Project configuration](docs/project-settings.md)
+Rename, Inline and Extract Function check the affected variants and pipeline stages before showing a preview. You can review the edits file by file and undo the whole change in one step. Hover over a macro to see its definition and active expansion. [Project configuration and safe refactoring](docs/project-settings.md) · [Release plan](docs/release-plan.md)
 
 ## OpenGL Docs
 
@@ -32,14 +48,14 @@ Visited pages reopen without contacting a server. The stylesheet, MathJax render
 
 ## Building and testing
 
-Use Windows x64, PowerShell 7, JDK 25, Python 3.11 or newer, CMake 3.28 or later, and a Visual Studio C++ installation with Ninja. Set `JAVA_HOME` to the JDK and `GLSL_IDE_HOME` to an IntelliJ Platform 2026.1 installation. The plugin targets Java 21 bytecode.
+For the Windows build and full IDE tests, use Windows x64, PowerShell 7, JDK 25, Python 3.11 or newer, CMake 3.28 or later, and a Visual Studio C++ installation with Ninja. Set `JAVA_HOME` to the JDK and `GLSL_IDE_HOME` to an IntelliJ Platform 2026.1 installation. The plugin targets Java 21 bytecode.
 
 ```powershell
 .\gradlew.bat buildPlugin
 .\gradlew.bat checkAll --continue
 ```
 
-The installable ZIP is written to `build/distributions/`. The full suite exercises C++ compiler behavior, Java editing and JNI, installed IDE workflows, Khronos source and cache integrity, an offline Chromium render of every page and JetBrains Plugin Verifier. Node.js 22 or newer and Chrome or Edge are required for the browser checks. [Test and release instructions](docs/releasing.md)
+For the other targets, see [native build and verification instructions](docs/releasing.md#native-release-packages). The installable ZIP is written to `build/distributions/`. The full suite exercises C++ compiler behavior, Java editing and JNI, installed IDE workflows, Khronos source and cache integrity, an offline Chromium render of every page and JetBrains Plugin Verifier. Node.js 22 or newer and Chrome or Edge are required for the browser checks. [Test and release instructions](docs/releasing.md)
 
 ## License, development and support
 

@@ -1,5 +1,20 @@
 # Project settings and pipelines
 
+## Includes
+
+GLSL `#include` is optional. In 1.4.0 it starts **off** in a new project, on upgrade from 1.3.1 and when importing GLSL Analyzer settings. To use headers, select **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support**. Add any directories you need in search order and click **Apply**. The change takes effect immediately in this project. **Cancel** discards the pending edits.
+
+| Directive | Search order when enabled |
+| --- | --- |
+| `#include "common.glslh"` | Start in the directory of the file containing the directive, then use the configured directories in order. This also works with an empty list. |
+| `#include <common.glslh>` | Use the configured directories in order. The first match wins. |
+
+Quick Documentation on the path shows the selected file and search order. The editor and compiler use unsaved header text. A shader can still restrict the include extension. Adding an extension directive alone cannot turn on the project setting.
+
+When disabled, the plugin keeps your directory list and suspends header context pins. You can edit headers independently. Active includes produce a compiler diagnostic with **Open Include Settings**. Comments and inactive branches remain quiet. Path completion, navigation, header creation from an include and the `inc` live template become available when you enable support. After changing the setting, wait for fresh inspector results before exporting SPIR-V. Click **Rerun** on stale pipeline results.
+
+## Project file
+
 Use **View → Tool Windows → GLSL Pipelines**, or the **Pipelines** tab under GLSL Support settings. Add a named graphics, compute, mesh, ray-tracing, or custom pipeline. Assign shader files to its stages by browsing or typing a project path. Empty stage slots are optional. The variant column accepts a variant name or ID. The definitions table completes macro names from the assigned shaders, their headers, and their variants. Use **Save** in the tool window, **Apply** in Settings, or **Validate** to save and link the selected pipeline. On the Targets tab, choosing a shader suggests an API using the path settings, stage and source. Both OpenGL and Vulkan accept common extensions such as `.vert`. You can override the suggestion.
 
 The project file is `.idea/glslSupport.xml`. Copy the example into that location or merge its `GlslSupport` component into the existing file. Close the project before editing externally so a running IDE cannot overwrite unsaved settings. The example is exercised by the installed-plugin test. [Complete project XML example](../test-data/editor/glslSupport.xml)
@@ -7,7 +22,8 @@ The project file is `.idea/glslSupport.xml`. Copy the example into that location
 | Setting | Accepted values and behavior |
 | --- | --- |
 | `target`, `targets` | `0` selects OpenGL. `10` through `14` select Vulkan 1.0 through 1.4. Path rules match files or directories. The longest matching path wins. |
-| `includes` | Ordered project-relative or absolute directory paths. Quoted includes first search beside the including file. Use forward slashes in shared configuration. |
+| `includesEnabled` | Defaults to false. Set `<option name="includesEnabled" value="true" />` inside `GlslSupport` to opt in. The example project enables this explicitly. |
+| `includes` | Ordered project-relative or absolute directory paths. Use forward slashes in shared configuration. Saved paths alone never turn on include support. |
 | `fallback`, `stageMacros` | Use the stage names below. A variant stage takes precedence over a stage macro, the shader filename extension, and the project fallback, in that order. |
 | `files` | Keys are project-relative shader paths. `active` is a variant ID. Variants accept `id`, `name`, `stage`, `target`, `version`, `profile`, and a `macros` map. Version zero preserves the source directive. Explicit versions accept `core`, `compatibility`, `es`, or an empty profile. |
 | `pipelineDefinitions` | Give each pipeline a unique name. Type is `Graphics`, `Compute`, `Mesh`, `Ray tracing`, or `Custom`. Target `-1` uses stage targets, which must agree when linked. A pipeline target overrides all stage targets. |
@@ -21,11 +37,25 @@ Stage names are `VERTEX`, `TESS_CONTROL`, `TESS_EVAL`, `GEOMETRY`, `FRAGMENT`, `
 
 The GLSL status-bar selector defaults to **Auto**. A shader assigned to one pipeline stage uses that stage's variant, target and definitions. An included header inherits the translation unit that includes it. Auto uses the file's active variant when it finds zero or multiple matching stages. Choose a stage or **File variant** explicitly to pin your preference for that file. The IDE saves these choices in your local project workspace. Deleting a pinned binding restores Auto.
 
+In 1.4, hover over a macro name or open **Quick Documentation**. The tooltip shows the definition, source and expansion at the cursor. For example, if a pipeline defines `SAMPLES` as `4`, hovering over `TWICE(SAMPLES)` for `#define TWICE(n) ((n) * 2)` shows the expanded expression and its integer result of 8. The same macro can give a different answer in another pipeline or after a later definition. When two active inclusions disagree, select a specific shader context or use the trace to inspect each expansion.
+
 Open **Show Include and Macro Trace** from the shader editor to inspect the compiler's include choices, active macro definitions, removals and conditional results. Double-click a source directive to open it. To compare, choose another saved variant of the same root shader. Both columns use the selected pipeline's overrides. Bold rows show differences. Incomplete shaders show the events the compiler collected and its diagnostics.
 
 **Validate All** links each configured pipeline on demand, including single-stage compute pipelines. A failed pipeline has its own entry in the results tree. Select an entry to read its compiler log, or expand a stage-interface mismatch to navigate to its declarations. **Show SPIR-V → Export SPIR-V…** saves the validated binary for the currently displayed context.
 
-### Pipeline and trace shortcuts in 1.3.1
+### Diagnostics and safe refactoring
+
+Place the caret on a local variable or one of its uses and invoke **Refactor → Inline**. The GLSL action can inline constructors, arithmetic and read-only math such as `normalize` when the inputs stay stable. Assignments, shadowing, calls through writable parameters and uncertain macro references can prevent the edit.
+
+Select an expression, a whole initialized declaration or consecutive statements inside a function. Invoke **Extract Method** or **Extract GLSL Function** and enter the helper name. The preview shows the generated parameters and call site. For a selected declaration or return statement the helper computes the value, leaving the original binding or return in place. A group of statements can return one newly declared local needed later. If the code has several outputs declared inside the selection or branches out of it, use a smaller selection.
+
+Live diagnostics follow the selected context. Saving checks all standalone variants of the root shader and its selected pipeline stage. The **Auto** stage in a pipeline respects the chosen variant's stage before trying the file extension. A fragment variant in a `.vert` file can therefore coexist with a separate vertex stage.
+
+When multiple contexts report the same error, the diagnostic lists them together. Use **Open failing line** to jump there, or **Inspect include chain** to follow a header error back to its root. **Switch to failing context** pins the corresponding stage or variant locally. It leaves the project's active variant unchanged. Choose **Auto** to clear the pin.
+
+**Rename**, **Inline GLSL Local Variable** and **Extract GLSL Function** check references across the project's configured file variants and pipeline bindings, including closed files. Review the contexts and each file's diff, then choose **Apply refactoring**. One undo restores the affected files. If a file changes while you review the preview, run the action again. The plugin can decline an edit when a dependency is missing, a branch has no known active configuration, a macro obscures a use or an expression could change evaluation order.
+
+### Pipeline and trace shortcuts
 
 - Type a pipeline name in the focused pipeline list or the status-bar selector to find it.
 - In a trace comparison, select **Differences only** to hide matching entries. Select a directive and press **Enter** to open its source.
