@@ -122,9 +122,9 @@ class ReferenceTest {
             assertEquals(fields[1],
                 HexFormat.of().formatHex(digest.digest(Files.readAllBytes(PAGES.resolve(fields[0])))), fields[0]);
         }
-        assertTrue(assets.containsAll(List.of("mathjax/MathJax.js", "mathjax/config/TeX-AMS-MML_SVG.js",
-            "mathjax/extensions/MathML/content-mathml.js", "mathjax/jax/output/SVG/jax.js",
-            "mathjax/localization/fr/fr.js", "specs/GLSLangSpec.4.60.pdf", "specs/glspec46.core.pdf",
+        assertTrue(assets.containsAll(List.of("mathjax/MathJax.js", "mathjax/startup.js",
+            "mathjax/mathjax-newcm-font/svg/dynamic/arrows.js", "mathjax/input/tex/extensions/cancel.js",
+            "specs/GLSLangSpec.4.60.pdf", "specs/glspec46.core.pdf",
             "specs/ARB_clip_control.txt")));
     }
 }

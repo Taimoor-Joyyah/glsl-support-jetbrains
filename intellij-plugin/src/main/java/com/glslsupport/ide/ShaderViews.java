@@ -151,7 +151,7 @@ public final class ShaderViews implements ToolWindowFactory {
                                                                               : profile,
                                            old.defines());
         return new NativeCompiler.Request(req.vulkan(), req.operation(),
-            List.of(new NativeCompiler.Unit(base.path(), text, cfg)), req.headers(), req.includeRoots());
+            List.of(new NativeCompiler.Unit(base.path(), text, cfg)), req.headers(), req.includeRoots(), req.includesEnabled());
     }
     record CompileInput(NativeCompiler.Request request, Selected selected, String label, String variant, Set<String> paths) {}
     record Output(NativeCompiler.Result result, CompileInput input, long revision,

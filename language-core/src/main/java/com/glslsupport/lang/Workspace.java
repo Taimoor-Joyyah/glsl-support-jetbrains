@@ -12,26 +12,36 @@ public final class Workspace {
     private final List<String> roots;
     private final Map<String, String> definitions;
     private final String translationUnit;
-    private final ShaderConfig.Stage stage;
+    private final ShaderConfig.Effective config;
+    private final boolean includesEnabled;
     private Set<String> inputPaths;
+    private volatile Set<String> macroNames;
     private final Map<String, Translation> translations = new java.util.concurrent.ConcurrentHashMap<>();
     private final class Translation {
         final Map<String, List<Conditions>> ranges = new LinkedHashMap<>();
         final List<String> visible;
+        final boolean complete;
         int includes;
         Translation(String root) {
-            enter(root, Conditions.macros(definitions), new HashSet<>());
+            var syntax = files.get(root);
+            String source = syntax == null ? "" : syntax.source;
+            var state = new Conditions.State(config == null ? definitions : config.editorDefines(source), source);
+            enter(root, state, new HashSet<>());
+            complete = state.certain;
             visible = List.copyOf(ranges.keySet());
         }
-        void enter(String path, Map<String, Conditions.Macro> macros, Set<String> stack) {
+        void enter(String path, Conditions.State state, Set<String> stack) {
             var syntax = files.get(path);
-            if (syntax == null || stack.size() >= 64 || includes++ >= 4096 || !stack.add(path))
+            if (ranges.containsKey(path) && Conditions.guarded(syntax, state)) return;
+            if (syntax == null || stack.size() >= 64 || includes++ >= 4096 || !stack.add(path)) {
+                state.certain = false;
                 return;
+            }
             var records = ranges.computeIfAbsent(path, k -> new ArrayList<>());
-            records.add(new Conditions(syntax, macros, inc -> {
-                var next = include(path, inc);
-                if (next != null)
-                    enter(next, macros, stack);
+            records.add(new Conditions(syntax, path, state, inc -> {
+                var next = includesEnabled && state.includeExtension() ? search(path, inc, null) : null;
+                if (next == null) state.certain = false;
+                else enter(next, state, stack);
             }));
             stack.remove(path);
         }
@@ -41,6 +51,15 @@ public final class Workspace {
                 for (var context : contexts)
                     if (context.active(offset)) return true;
             return false;
+        }
+        boolean certain(String path, int offset) {
+            var contexts = ranges.get(path);
+            if (!complete || contexts == null || contexts.isEmpty()) return false;
+            if (contexts.size() == 1) return true;
+            boolean active = contexts.getFirst().active(offset);
+            for (int i = 1; i < contexts.size(); i++)
+                if (contexts.get(i).active(offset) != active) return false;
+            return true;
         }
     }
     private Translation translation(String root) {
@@ -54,44 +73,126 @@ public final class Workspace {
     }
     public Workspace(
         Map<String, Syntax> files, List<String> roots, Map<String, String> definitions, String translationUnit) {
-        this(files, roots, definitions, translationUnit, null);
+        this(files, roots, definitions, translationUnit, false);
+    }
+    public Workspace(Map<String, Syntax> files, List<String> roots, Map<String, String> definitions,
+                     String translationUnit, boolean includesEnabled) {
+        this(files, roots, definitions, translationUnit, null, includesEnabled);
     }
     public Workspace(Map<String, Syntax> files, List<String> roots, ShaderConfig.Effective config, String translationUnit) {
-        this(files, roots, config.editorDefines(), translationUnit, config.stage());
+        this(files, roots, config, translationUnit, false);
+    }
+    public Workspace(Map<String, Syntax> files, List<String> roots, ShaderConfig.Effective config,
+                     String translationUnit, boolean includesEnabled) {
+        this(files, roots, config.defines(), translationUnit, config, includesEnabled);
     }
     private Workspace(Map<String, Syntax> files, List<String> roots, Map<String, String> definitions,
-                      String translationUnit, ShaderConfig.Stage stage) {
-        this.stage = stage;
+                      String translationUnit, ShaderConfig.Effective config, boolean includesEnabled) {
+        this.config = config;
+        this.includesEnabled = includesEnabled;
         this.translationUnit = translationUnit == null ? null : path(translationUnit);
         var normalized = new LinkedHashMap<String, Syntax>();
         files.forEach((k, v) -> normalized.put(path(k), v));
         this.files = Collections.unmodifiableMap(normalized);
-        this.roots = List.copyOf(roots);
+        this.roots = includesEnabled ? List.copyOf(roots) : List.of();
         this.definitions = Map.copyOf(definitions);
     }
     public boolean active(String file, int offset) {
         String root = files.containsKey(file) ? file : path(file);
         return translation(root).active(root, offset);
     }
+    /** False for incomplete preprocessing and conflicting expansions of a repeated header. */
+    public boolean certain(String file, int offset) {
+        String root = files.containsKey(file) ? file : path(file);
+        return translation(root).certain(root, offset);
+    }
+    public boolean includesEnabled() {
+        return includesEnabled;
+    }
+    public record MacroInfo(String name, String definition, String file, int offset, String expansion, String value) {}
+    /** Never choose arbitrarily between different expansions of a shared header. */
+    public MacroInfo macroAt(String file, int offset) {
+        String path = files.containsKey(file) ? file : path(file);
+        var contexts = translation(path).ranges.get(path);
+        if (contexts == null) return null;
+        MacroInfo result = null;
+        boolean found = false;
+        for (var context : contexts) {
+            if (!context.active(offset)) continue;
+            var info = context.macroAt(files.get(path), offset);
+            if (found && !Objects.equals(result, info)) return null;
+            result = info;
+            found = true;
+        }
+        return result;
+    }
+    /** Replacement lists can read a name without leaving an identifier at its use site. */
+    public boolean mayExpand(String name) {
+        var names = macroNames;
+        if (names == null) names = collectMacroNames();
+        return !names.isEmpty() && (names.contains(name) || names.contains("##"));
+    }
+    private synchronized Set<String> collectMacroNames() {
+        if (macroNames == null) {
+            var names = new HashSet<String>();
+            definitions.forEach((key, value) -> {
+                names.add(key);
+                collectMacroNames(value, List.of(), names);
+            });
+            var scope = translationUnit == null ? files.keySet() : visible(translationUnit);
+            for (var file : scope) {
+                var model = files.get(file);
+                for (var symbol : model.symbols) {
+                    if (symbol.kind() != MACRO || !active(file, symbol.at())) continue;
+                    names.add(symbol.name());
+                    var macro = Conditions.Macro.definition(
+                        model.source.substring(symbol.at() + symbol.name().length(), symbol.end()));
+                    collectMacroNames(macro.body(), macro.parameters(), names);
+                }
+            }
+            macroNames = Set.copyOf(names);
+        }
+        return macroNames;
+    }
+    private static void collectMacroNames(String value, List<String> parameters, Set<String> names) {
+        if (value.contains("##")) names.add("##");
+        for (var token : Lexer.tokens(value.replaceAll("\\\\\\R", "")))
+            if (token.kind() == Lexer.Kind.WORD && (parameters == null || !parameters.contains(token.text())))
+                names.add(token.text());
+    }
+    public boolean includesAllowed(String file, int offset) {
+        if (!includesEnabled) return false;
+        String root = files.containsKey(file) ? file : path(file);
+        var contexts = translation(root).ranges.get(root);
+        if (contexts != null)
+            for (var context : contexts)
+                if (context.active(offset) && context.includeExtension(offset)) return true;
+        return false;
+    }
     public String include(String file, Syntax.Include inc) {
-        return include(file, inc, null);
+        return includesAllowed(file, inc.start()) ? search(file, inc, null) : null;
     }
     /** Includes missing search candidates whose creation would change this snapshot. */
     public synchronized Set<String> inputPaths() {
+        if (!includesEnabled) return translationUnit == null ? files.keySet() : Set.of(translationUnit);
         if (inputPaths == null) {
             var paths = new HashSet<>(files.keySet());
-            files.forEach((path, syntax) -> syntax.includes.forEach(inc -> include(path, inc, paths)));
+            files.forEach((path, syntax) -> syntax.includes.forEach(inc -> search(path, inc, paths)));
             inputPaths = Set.copyOf(paths);
         }
         return inputPaths;
     }
-    private String include(String file, Syntax.Include inc, Set<String> searched) {
-        var dirs = new ArrayList<String>();
-        var parent = Path.of(file).getParent();
-        if (!inc.system())
-            dirs.add(parent == null ? "" : parent.toString());
+    public static List<String> includeDirectories(String file, boolean system, List<String> roots) {
+        var dirs = new LinkedHashSet<String>();
+        if (!system) {
+            var parent = Path.of(file).getParent();
+            dirs.add(parent == null ? "" : path(parent.toString()));
+        }
         dirs.addAll(roots);
-        for (var dir : dirs) {
+        return List.copyOf(dirs);
+    }
+    private String search(String file, Syntax.Include inc, Set<String> searched) {
+        for (var dir : includeDirectories(file, inc.system(), roots)) {
             var resolved = resolvePath(dir, inc.path());
             if (resolved == null) continue;
             if (searched != null) searched.add(resolved);
@@ -114,7 +215,7 @@ public final class Workspace {
         if (!files.containsKey(file))
             file = path(file);
         var f = files.get(file);
-        if (f == null)
+        if (f == null || !active(file, offset))
             return List.of();
         var decl = f.declaration(offset);
         if (decl != null)
@@ -345,7 +446,8 @@ public final class Workspace {
             ? f.source.substring(f.code.get(i).start(), pos)
             : "";
         var names = new LinkedHashSet<String>();
-        var layouts = LayoutQualifiers.suggestions(f, i, prefix, definitions.containsKey("VULKAN"));
+        boolean vulkan = config == null ? definitions.containsKey("VULKAN") : config.vulkan() > 0;
+        var layouts = LayoutQualifiers.suggestions(f, i, prefix, vulkan);
         if (layouts != null)
             return layouts;
         if (f.word(i - 1).equals(".")) {
@@ -377,7 +479,7 @@ public final class Workspace {
                         names.add(s.name());
                 }
             if (builtins) {
-                boolean vulkan = definitions.containsKey("VULKAN");
+                var stage = config == null ? null : config.stage();
                 for (var name : Catalog.codeNames())
                     if (name.startsWith(prefix) && (stage == null || Catalog.available(name, stage, vulkan)))
                         names.add(name);
@@ -405,8 +507,21 @@ public final class Workspace {
     public boolean equivalent(Location a, Location b) {
         if (a.equals(b))
             return true;
-        return a.symbol.kind() == FUNCTION && b.symbol.kind() == FUNCTION
-            && a.symbol.name().equals(b.symbol.name()) && a.symbol.parameters().equals(b.symbol.parameters())
-            && (visible(a.file).contains(b.file) || visible(b.file).contains(a.file));
+        if (a.symbol.kind() != FUNCTION || b.symbol.kind() != FUNCTION
+            || !a.symbol.name().equals(b.symbol.name()) || !a.symbol.parameters().equals(b.symbol.parameters())
+            || !a.symbol.type().equals(b.symbol.type()) || !active(a.file, a.symbol.at())
+            || !active(b.file, b.symbol.at())) return false;
+        var scope = visible(a.file).contains(b.file) ? visible(a.file) : visible(b.file);
+        if (!scope.contains(a.file)) return false;
+        int definitions = 0;
+        for (String file : scope) {
+            var model = files.get(file);
+            for (var s : model.named(a.symbol.name()))
+                if (s.kind() == FUNCTION && s.parameters().equals(a.symbol.parameters())
+                    && active(file, s.at()) && model.word(model.indexAt(s.end() - 1)).equals("}")
+                    && ++definitions > 1)
+                    return false;
+        }
+        return true;
     }
 }

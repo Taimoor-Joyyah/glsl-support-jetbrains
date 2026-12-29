@@ -8,14 +8,19 @@ import java.util.*;
 import java.util.regex.*;
 
 public final class NativeCompiler {
+    public static final String INCLUDES_DISABLED = "GLSL #include support is disabled";
     public enum Operation { CHECK, SPIRV, LAYOUT, LINK, TRACE }
     public record Unit(String path, String text, ShaderConfig.Effective config) {}
     public record Request(int vulkan, Operation operation, List<Unit> units, Map<String, String> headers,
-        List<String> includeRoots) {
+        List<String> includeRoots, boolean includesEnabled) {
+        public Request(int vulkan, Operation operation, List<Unit> units, Map<String, String> headers,
+                       List<String> includeRoots) {
+            this(vulkan, operation, units, headers, includeRoots, false);
+        }
         public Request {
             units = List.copyOf(units);
-            headers = Map.copyOf(headers);
-            includeRoots = List.copyOf(includeRoots);
+            headers = includesEnabled ? Map.copyOf(headers) : Map.of();
+            includeRoots = includesEnabled ? List.copyOf(includeRoots) : List.of();
         }
     }
     public record Diagnostic(String severity, String file, int line, int column, String message) {}
@@ -29,7 +34,7 @@ public final class NativeCompiler {
         }
         public List<Diagnostic> diagnostics(String fallback) {
             var result = new ArrayList<Diagnostic>();
-            for (String line : log.split("\\R")) {
+            for (String line : diagnosticLines(log)) {
                 var match = MESSAGE.matcher(line);
                 if (match.matches()) {
                     String message = match.group(5).strip();
@@ -47,6 +52,31 @@ public final class NativeCompiler {
         static boolean summary(String s) {
             return s.contains("compilation errors.") || s.contains("compilation error.")
                 || s.contains("No code generated") || s.isBlank();
+        }
+        // glslang stops scanning at the first forbidden directive. If it was inside a conditional,
+        // the unread #endif can produce a second error. Keep the full original log for the inspector.
+        static String[] diagnosticLines(String log) {
+            String[] lines = log.split("\\R");
+            if (!log.contains(INCLUDES_DISABLED)) return lines;
+            String file = null, row = null;
+            for (int i = 0; i < lines.length; i++) {
+                var match = MESSAGE.matcher(lines[i]);
+                if (!match.matches() || !match.group(1).equals("ERROR")) {
+                    file = null;
+                    continue;
+                }
+                String message = match.group(5).strip();
+                if (message.equals("'#include' : " + INCLUDES_DISABLED)) {
+                    file = match.group(2);
+                    row = match.group(3);
+                } else if (match.group(2).equals(file) && match.group(3).equals(row)
+                    && (message.equals("'' : missing #endif") || message.equals("'' : compilation terminated"))) {
+                    lines[i] = "";
+                } else {
+                    file = null;
+                }
+            }
+            return lines;
         }
         public Map<Integer, Line> instructions() {
             return sourceMap().instructions();
@@ -82,12 +112,46 @@ public final class NativeCompiler {
     private static native int abi();
     private static native byte[] invoke(byte[] input);
     private NativeCompiler() {}
+    // The IDE may run under translation, so use the JVM's architecture, never the host CPU.
+    static String bundledPath(String os, String arch) {
+        String system = os.toLowerCase(Locale.ROOT);
+        String cpu = switch (arch.toLowerCase(Locale.ROOT)) {
+            case "x86_64", "amd64", "x64" -> "x64";
+            case "aarch64", "arm64" -> "arm64";
+            default -> "";
+        };
+        if (!cpu.isEmpty()) {
+            if (system.startsWith("windows"))
+                return "native/win-" + cpu + "/glsl_support.dll";
+            if (system.equals("linux"))
+                return "native/linux-" + cpu + "/libglsl_support.so";
+            if (system.equals("mac os x") || system.equals("macos") || system.equals("darwin"))
+                return "native/mac-" + cpu + "/libglsl_support.dylib";
+        }
+        throw new UnsatisfiedLinkError("Unsupported GLSL compiler platform for this IDE runtime: " + os + " " + arch);
+    }
+    public static void loadBundled(Path jar) {
+        if (loaded)
+            return;
+        String os = System.getProperty("os.name"), arch = System.getProperty("os.arch");
+        Path library = jar.resolveSibling(bundledPath(os, arch));
+        try {
+            load(library);
+        } catch (UnsatisfiedLinkError cause) {
+            var error = new UnsatisfiedLinkError("Cannot load the GLSL compiler for " + os + " " + arch +
+                " from " + library + ". Install the package matching your IDE runtime. " + cause.getMessage());
+            error.initCause(cause);
+            throw error;
+        }
+    }
     public static synchronized void load(Path library) {
         if (loaded)
             return;
         System.load(library.toAbsolutePath().toString());
-        if (abi() != 2)
-            throw new UnsatisfiedLinkError("Unsupported GLSL compiler ABI");
+        int version = abi();
+        if (version != 3)
+            throw new UnsatisfiedLinkError("Unsupported GLSL compiler ABI " + version +
+                " (expected 3). Reinstall the matching GLSL Support plugin and restart the IDE.");
         loaded = true;
     }
     public static Result compile(Request request) {
@@ -98,6 +162,7 @@ public final class NativeCompiler {
             var out = new DataOutputStream(bytes);
             out.writeInt(request.vulkan);
             out.writeInt(request.operation.ordinal());
+            out.writeInt(request.includesEnabled ? 1 : 0);
             out.writeInt(request.units.size());
             for (var unit : request.units) {
                 write(out, unit.path);

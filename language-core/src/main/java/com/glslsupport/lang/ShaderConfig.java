@@ -43,14 +43,14 @@ public final class ShaderConfig {
             defines = Collections.unmodifiableMap(new LinkedHashMap<>(defines));
         }
         public Map<String, String> editorDefines() {
+            return editorDefines("");
+        }
+        /** Resolve the compiler preamble once per translation unit, before entering any headers. */
+        public Map<String, String> editorDefines(String source) {
             var values = new LinkedHashMap<>(defines);
             if (vulkan > 0)
                 values.put("VULKAN", "100");
-            if (version > 0) {
-                values.put("__VERSION__", Integer.toString(version));
-                if (version == 100 || profile.equals("es"))
-                    values.put("GL_ES", "1");
-            }
+            CompilerMacros.add(values, source, version, profile, stage);
             return values;
         }
     }

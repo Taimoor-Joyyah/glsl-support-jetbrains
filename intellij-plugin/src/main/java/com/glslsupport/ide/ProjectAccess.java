@@ -3,10 +3,10 @@ package com.glslsupport.ide;
 import com.glslsupport.lang.*;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.*;
+import com.intellij.openapi.util.Key;
 import com.intellij.openapi.vfs.*;
 import com.intellij.psi.*;
 import com.intellij.psi.util.*;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -40,31 +40,66 @@ public final class ProjectAccess {
     static Workspace graph(PsiFile file, ShaderConfig.Effective config) {
         var sources = sources(file);
         return sources.workspaces.computeIfAbsent(config,
-            c -> new Workspace(sources.files, sources.roots, c, sources.root));
+            c -> new Workspace(sources.files, sources.roots, c, sources.root, sources.includesEnabled));
     }
     static final class SourceFiles {
         final String root;
         final List<String> roots;
+        final boolean includesEnabled;
         final Map<String, Syntax> files = new LinkedHashMap<>();
         final List<PsiFile> dependencies = new ArrayList<>();
         final Map<ShaderConfig.Effective, Workspace> workspaces = new ConcurrentHashMap<>();
-        SourceFiles(String root, List<String> roots) {
+        SourceFiles(String root, List<String> roots, boolean includesEnabled) {
             this.root = root;
             this.roots = roots;
+            this.includesEnabled = includesEnabled;
         }
         void add(String path, PsiFile file) {
             files.put(path, model(file));
             dependencies.add(file);
         }
     }
+    private record Independent(long stamp, SourceFiles source) {
+        boolean matches(PsiFile file) {
+            return stamp == file.getModificationStamp() && source.root.equals(key(file));
+        }
+    }
+    private static final Key<Independent> INDEPENDENT = Key.create("glsl.independentSource");
     static SourceFiles sources(PsiFile file) {
         var project = file.getProject();
         var owner = PipelineContexts.of(project).sourceCache(file);
+        // The settings-specific owner lives on this PSI file. Keep its single-file
+        // workspaces together even when the platform drops a cached pipeline index
+        // or concurrent readers rebuild it after editing an unrelated header.
+        var current = owner.getUserData(INDEPENDENT);
+        if (current != null) {
+            if (current.matches(file)) return current.source();
+            // Creating an unrelated file can advance PSI stamps across the project.
+            // Compare the actual committed text before discarding an independent stage.
+            var previous = current.source();
+            if (previous.root.equals(key(file)) && previous.files.get(previous.root).source.equals(file.getText())) {
+                owner.putUserData(INDEPENDENT, new Independent(file.getModificationStamp(), previous));
+                return previous;
+            }
+        }
+        var settings = Settings.of(project);
+        boolean enabled = settings.getState().includesEnabled;
+        if (!enabled || model(file).includes.isEmpty()) {
+            var source = new SourceFiles(key(file), roots(project), enabled);
+            source.add(source.root, file);
+            synchronized (owner) {
+                current = owner.getUserData(INDEPENDENT);
+                if (current != null && current.matches(file)) return current.source();
+                owner.putUserData(INDEPENDENT, new Independent(file.getModificationStamp(), source));
+            }
+            return source;
+        }
+        if (current != null) owner.putUserData(INDEPENDENT, null);
         return CachedValuesManager.getManager(project).getCachedValue(owner, () -> discover(file));
     }
     private static CachedValueProvider.Result<SourceFiles> discover(PsiFile file) {
         var project = file.getProject();
-        var sources = new SourceFiles(key(file), roots(project));
+        var sources = new SourceFiles(key(file), roots(project), Settings.of(project).getState().includesEnabled);
         sources.add(sources.root, file);
         var queue = new ArrayDeque<String>();
         queue.add(sources.root);
@@ -72,12 +107,7 @@ public final class ProjectAccess {
             ProgressManager.checkCanceled();
             String here = queue.remove();
             for (var inc : sources.files.get(here).includes) {
-                var dirs = new ArrayList<String>();
-                var parent = Path.of(here).getParent();
-                if (!inc.system())
-                    dirs.add(parent == null ? "" : parent.toString());
-                dirs.addAll(sources.roots);
-                for (var dir : dirs) {
+                for (var dir : Workspace.includeDirectories(here, inc.system(), sources.roots)) {
                     var k = Workspace.resolvePath(dir, inc.path());
                     if (k == null)
                         continue;

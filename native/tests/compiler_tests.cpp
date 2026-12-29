@@ -62,6 +62,7 @@ void run(const std::string &name) {
             x.run(true);
         }
     } else if (name == "includes") {
+        x.request.includes_enabled = 1;
         x.unit.source.text = "#version 450\n#include \"lib/base.glslh\"\nvoid main(){gl_Position=f();}";
         glsl_source headers[] = {{"shaders/lib/base.glslh", "#include <value.glsl>\nvec4 f(){return val;}\n"},
                                  {"includes/value.glsl", "const vec4 val=vec4(1);\n"}};
@@ -76,6 +77,56 @@ void run(const std::string &name) {
         require(std::string(glsl_log(r.get())).find("includes/value.glsl") != std::string::npos,
                 glsl_log(r.get()));
         headers[1].text = "#include <value.glsl>\n";
+        x.run(false);
+    } else if (name == "include_policy") {
+        // Supplying snapshots and enabling a source extension cannot opt a request in.
+        glsl_source headers[] = {{"shaders/value.glslh", "#define PICKED 1\n"},
+                                 {"first/value.glslh", "#define PICKED 2\n"},
+                                 {"last/value.glslh", "#error shadowed\n"}};
+        const char *roots[] = {"first", "last"};
+        x.request.headers = headers;
+        x.request.header_count = 3;
+        x.request.include_roots = roots;
+        x.request.root_count = 2;
+        for (auto op : {GLSL_CHECK, GLSL_LINK, GLSL_SPIRV, GLSL_LAYOUT, GLSL_TRACE}) {
+            x.request.operation = op;
+            x.unit.source.text = "#version 450\n#extension GL_GOOGLE_include_directive : require\n"
+                                 "#include \"value.glslh\"\nvoid main(){gl_Position=vec4(1);}";
+            auto result = x.run(false);
+            const std::string log = glsl_log(result.get());
+            require(log.find("GLSL #include support is disabled") != log.npos &&
+                    log.find(":3:") != log.npos && log.find("Could not process include") == log.npos, log);
+            for (size_t i = 0; i < glsl_trace_count(result.get()); ++i) {
+                auto event = glsl_trace_at(result.get(), i);
+                require(event.depth == 0 && std::string(event.name) != "PICKED", "read a disabled header");
+            }
+            x.request.includes_enabled = 1;
+            x.run(true);
+            x.request.includes_enabled = 0;
+        }
+        x.unit.source.text = "#version 450\n#extension GL_ARB_shading_language_include : enable\n"
+                             "#include <value.glslh>\nvoid main(){}";
+        auto disabled = x.run(false);
+        require(std::string(glsl_log(disabled.get())).find("GLSL #include support is disabled") !=
+                    std::string::npos, glsl_log(disabled.get()));
+        // No header data or roots should be inspected at all while disabled.
+        headers[0] = {};
+        roots[0] = nullptr;
+        glsl_define mode{"MODE", "7"};
+        x.unit.defines = &mode;
+        x.unit.define_count = 1;
+        x.unit.source.text = "#version 450\n// #include \"comment\"\n#if MODE != 7\n#include <hidden>\n"
+                             "#endif\nvoid main(){}";
+        x.run(true);
+        headers[0] = {"shaders/value.glslh", "#define PICKED 1\n"};
+        roots[0] = "first";
+        x.request.includes_enabled = 1;
+        x.unit.source.text = "#version 450\n#include \"value.glslh\"\n#if PICKED != 1\n#error wrong sibling\n"
+                             "#endif\n#undef PICKED\n#include <value.glslh>\n#if PICKED != 2\n#error wrong root\n"
+                             "#endif\nvoid main(){}";
+        x.run(true);
+        x.unit.source.text = "#version 450\n#extension GL_GOOGLE_include_directive : disable\n"
+                             "#include \"value.glslh\"\nvoid main(){}";
         x.run(false);
     } else if (name == "variants") {
         x.unit.source.text = "// shader\n#version 120\n#if MODE != 3\n#error wrong "
@@ -108,6 +159,7 @@ void run(const std::string &name) {
         auto bad = x.run(false);
         require(std::string(glsl_link_log(bad.get())).find("fragment") != std::string::npos, glsl_log(bad.get()));
     } else if (name == "trace") {
+        x.request.includes_enabled = 1;
         x.request.operation = GLSL_TRACE;
         x.unit.source.text = "#version 450\n#define TWICE(x) ((x)*2)\n#if TWICE(2)==4\n"
                              "#include \"head.glslh\"\n#else\n#ifdef NO\n#endif\n#endif\n"
@@ -220,16 +272,21 @@ void run(const std::string &name) {
     } else if (name == "concurrency") {
         std::vector<std::future<void>> jobs;
         for (int i = 0; i < 6; i++)
-            jobs.push_back(std::async(std::launch::async, [] {
+            jobs.push_back(std::async(std::launch::async, [i] {
+                Example sample;
+                glsl_source header{"shaders/shared.glslh", "#define VALUE 7\n"};
+                sample.unit.source.text = "#version 450\n#include \"shared.glslh\"\nvoid main(){}";
+                sample.request.header_count = 1;
+                sample.request.headers = &header;
                 for (int j = 0; j < 20; j++) {
-                    Example sample;
-                    sample.run(true);
+                    sample.request.includes_enabled = (i + j) % 2;
+                    sample.run(sample.request.includes_enabled == 1);
                 }
             }));
         for (auto &job : jobs)
             job.get();
     } else if (name == "ownership") {
-        require(glsl_abi_version() == 2, "ABI");
+        require(glsl_abi_version() == 3, "ABI");
         glsl_free(nullptr);
         Result bad(glsl_compile(nullptr), glsl_free);
         require(bad && !glsl_success(bad.get()), "invalid request");

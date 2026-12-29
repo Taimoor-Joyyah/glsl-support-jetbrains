@@ -85,6 +85,8 @@ public final class Intentions {
                 .map(Catalog.Entry::extensions)
                 .filter(v -> !v.isEmpty())
                 .flatMap(v -> Arrays.stream(v.split(",")))
+                .filter(v -> Settings.of(f.getProject()).getState().includesEnabled
+                    || !Set.of("GL_GOOGLE_include_directive", "GL_ARB_shading_language_include").contains(v))
                 .filter(v -> !f.getText().contains("#extension " + v))
                 .findFirst()
                 .orElse(null);
@@ -110,21 +112,25 @@ public final class Intentions {
             super("Create missing GLSL include");
         }
         Path target(Editor e, PsiFile f) {
-            if (f.getVirtualFile() == null)
+            if (f.getVirtualFile() == null || !Settings.of(f.getProject()).getState().includesEnabled)
                 return null;
             var graph = ProjectAccess.graph(f);
             var key = ProjectAccess.key(f);
             int pos = e.getCaretModel().getOffset();
             for (var inc : graph.files.get(key).includes)
                 if (pos >= inc.start() && pos <= inc.end() && graph.include(key, inc) == null) {
-                    var parent = Path.of(key).getParent();
-                    if (parent == null)
+                    if (!graph.includesAllowed(key, inc.start())) return null;
+                    var dirs = Workspace.includeDirectories(key, inc.system(), ProjectAccess.roots(f.getProject()));
+                    if (dirs.isEmpty() || inc.system() && dirs.size() != 1)
                         return null;
+                    var parent = Path.of(dirs.getFirst());
                     var resolved = Workspace.resolvePath(parent.toString(), inc.path());
                     if (resolved == null)
                         return null;
                     var next = Path.of(resolved);
-                    if (next.startsWith(parent) && !Files.exists(next))
+                    if (next.startsWith(parent) && !next.equals(parent) && Files.isDirectory(parent)
+                        && Files.isWritable(parent) && !Files.exists(next, LinkOption.NOFOLLOW_LINKS)
+                        && !Path.of(inc.path()).isAbsolute())
                         return next;
                 }
             return null;

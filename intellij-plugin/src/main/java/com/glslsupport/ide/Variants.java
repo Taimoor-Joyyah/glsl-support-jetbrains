@@ -80,6 +80,7 @@ public final class Variants implements ToolWindowFactory {
                     } else if (label.equals("Set active")) {
                         save();
                         f.active = selectedId;
+                        PipelineContexts.of(p).clearVariantOverride(file);
                     } else if (label.equals("Apply"))
                         save();
                     cfg.changed();

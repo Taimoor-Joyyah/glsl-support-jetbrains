@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][string]$IdeHome,[switch]$DocsWindow)
+param([Parameter(Mandatory)][string]$IdeHome,[switch]$DocsWindow,[switch]$Fresh,[switch]$Upgrade,[string]$ShaderProject,
+    [Guid]$UpgradeId,[ValidateSet('previous','upgrade','restart')][string]$UpgradeStep)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 . "$PSScriptRoot/distribution.ps1"
@@ -7,10 +8,30 @@ $info=Get-Content -LiteralPath "$sdk/product-info.json" -Raw | ConvertFrom-Json
 $launch=$info.launch | Where-Object { $_.os -eq 'Windows' -and $_.arch -in @('amd64','x86_64') } | Select-Object -First 1
 if(!$launch){$launch=$info.launch[0]}
 $base=[IO.Path]::GetFullPath("build/ide-tests/$($info.productCode)-$($info.buildNumber)")
+if($Upgrade) {
+    $id=[Guid]::NewGuid()
+    foreach($step in 'previous','upgrade','restart'){
+        & "$PSScriptRoot/ide-test.ps1" -IdeHome $sdk -UpgradeId $id -UpgradeStep $step
+        if($LASTEXITCODE){exit $LASTEXITCODE}
+    }
+    return
+}
+if($Fresh){$base=Join-Path $base ("clean-"+[Guid]::NewGuid().ToString('N'))}
+if($UpgradeStep){$base=Join-Path $base ("upgrade-"+$UpgradeId.ToString('N'))}
 $run=Join-Path $base ([Guid]::NewGuid().ToString('N'))
 $project="$run/project"
+if($UpgradeStep){$project="$base/Shader 项目"}
+New-Item -Type Directory -Force $run | Out-Null
 New-Item -Type Directory -Force "$project/.idea","$project/first","$project/second","$base/config","$base/system","$base/plugins","$base/log" | Out-Null
-[IO.Compression.ZipFile]::ExtractToDirectory((Get-GlslDistribution),"$base/plugins",$true)
+$zip=Get-GlslDistribution
+if($UpgradeStep -eq 'previous'){
+    $name='GLSL-Support-OpenGL-Vulkan-1.3.1-windows-x86_64.zip'
+    $zip=(Resolve-Path -LiteralPath "dist/$name").Path
+    if((Get-Content dist/SHA256SUMS) -notcontains "$((Get-FileHash $zip).Hash)  $name"){throw 'Previous ZIP checksum mismatch'}
+} elseif($UpgradeStep -eq 'upgrade'){
+    Move-Item -LiteralPath "$base/plugins/GLSLSupport" -Destination "$base/previous"
+}
+if($UpgradeStep -ne 'restart'){[IO.Compression.ZipFile]::ExtractToDirectory($zip,"$base/plugins",$true)}
 Copy-Item -LiteralPath 'build/test-plugin/GLSLSupportTests' -Destination "$base/plugins" -Recurse -Force
 '<project version="4"><component name="ProjectModuleManager"><modules><module fileurl="file://$PROJECT_DIR$/shader.iml" filepath="$PROJECT_DIR$/shader.iml"/></modules></component></project>' | Set-Content -Encoding utf8NoBOM "$project/.idea/modules.xml"
 '<module type="EMPTY_MODULE" version="4"><component name="NewModuleRootManager"><content url="file://$MODULE_DIR$"/><orderEntry type="sourceFolder" forTests="false"/></component></module>' | Set-Content -Encoding utf8NoBOM "$project/shader.iml"
@@ -70,8 +91,22 @@ $headless="-Djava.awt.headless=$((!$DocsWindow).ToString().ToLowerInvariant())"
 $docs="-Dglsl.test.docsWindow=$(([bool]$DocsWindow).ToString().ToLowerInvariant())"
 $fixtures=[IO.Path]::GetFullPath('test-data/reference/upstream')
 $testOptions=@($headless,$docs,$asyncImport,"-Dglsl.test.khronos=$fixtures",'-Didea.trust.all.projects=true','-Didea.auto.reload.plugins=false',
-    '-Didea.required.plugins.id=com.glslsupport.tests',"-Dglsl.test.result=$result","-Dglsl.test.project=$project")
+    '-Didea.required.plugins.id=com.glslsupport.tests',"-Dglsl.test.result=$result")
 $jvm+=$testOptions
+if($ShaderProject){
+    # Always run this optional regression on a disposable copy, including the original pipeline settings.
+    $shaders=Join-Path $ShaderProject 'Engine/resources/shaders'
+    $fixtures=Join-Path $ShaderProject 'Tests/Engine/Rendering/Fixtures'
+    foreach($source in Get-ChildItem -LiteralPath $shaders,$fixtures -Recurse -File){
+        if($source.Extension -notin '.glsl','.glslh','.frag','.vert','.geom','.tesc','.tese','.comp'){continue}
+        $copy=Join-Path $project ([IO.Path]::GetRelativePath($ShaderProject,$source.FullName))
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy)) | Out-Null
+        [IO.File]::Copy($source.FullName,$copy)
+    }
+    Copy-Item -LiteralPath (Join-Path $ShaderProject '.idea/glslSupport.xml') -Destination "$project/.idea/glslSupport.xml"
+    $jvm+='-Dglsl.test.shaderProject=true'
+}
+if($UpgradeStep){$jvm+="-Dglsl.test.upgrade=$UpgradeStep"}
 $jvm+=@('-Xmx1300m',
     "-Didea.home.path=$sdk","-Didea.config.path=$base/config","-Didea.system.path=$base/system","-Didea.plugins.path=$base/plugins","-Didea.log.path=$base/log",
     '--enable-native-access=ALL-UNNAMED','-cp',$classpath,$launch.mainClass,'glsl-support-test')
@@ -88,6 +123,8 @@ $argsFile=Join-Path $run 'java.args'
 $start.ArgumentList | ForEach-Object {'"'+$_.Replace('\','\\').Replace('"','\"')+'"'} | Set-Content -LiteralPath $argsFile -Encoding utf8NoBOM
 $start.ArgumentList.Clear()
 $start.ArgumentList.Add("@$argsFile")
+# The Windows JVM decodes @files in the system code page. Pass Unicode paths through the environment.
+$start.Environment['GLSL_TEST_PROJECT']=$project
 $start.UseShellExecute=$false
 $start.CreateNoWindow=$true
 $start.WindowStyle='Hidden'
@@ -96,7 +133,12 @@ $start.RedirectStandardError=$true
 $proc=[Diagnostics.Process]::Start($start)
 $stdout=$proc.StandardOutput.ReadToEndAsync()
 $stderr=$proc.StandardError.ReadToEndAsync()
-if(!$proc.WaitForExit(240000)){$proc.Kill($true);throw "IDE test exceeded four minutes. See $base/log"}
+$timeout=if($DocsWindow){360000}else{240000}
+if(!$proc.WaitForExit($timeout)){
+    $proc.Kill($true)
+    [IO.File]::WriteAllText("$run/console.log",$stdout.Result+$stderr.Result)
+    throw "IDE test exceeded $($timeout/60000) minutes. See $base/log and $run/console.log"
+}
 [IO.File]::WriteAllText("$run/console.log",$stdout.Result+$stderr.Result)
 $code=$proc.ExitCode
 if(Test-Path -LiteralPath $result){Get-Content -LiteralPath $result}
@@ -110,7 +152,7 @@ if(Test-Path -LiteralPath $ideaLog){
         $reader=[IO.StreamReader]::new($stream)
         $log=$reader.ReadToEnd()
         $display=[regex]::Escape((Get-GlslDescriptor).'idea-plugin'.name)
-        if($log -match "(?m)^.*SEVERE - .*?(Non-StubBasedPsiElement.*GLSL|Unknown bundled file template: GLSL|Plugin to blame: $display version:).*$"){
+        if($log -match "(?m)^.*(?:SEVERE|ERROR) - .*?(Non-StubBasedPsiElement.*GLSL|Unknown bundled file template: GLSL|Plugin to blame: (?:$display|GLSL Support IDE tests) version:).*$"){
             $finding=$Matches[0]
             Add-Content -LiteralPath $result -Value "FAIL $finding"
             throw "The IDE logged a GLSL plugin error: $finding"

@@ -46,6 +46,7 @@ final class PipelineEditing {
     }
     private static Settings.Data configuration(Settings.FileOptions options, Settings.Pipeline... pipelines) {
         var data = new Settings.Data();
+        data.includesEnabled = true;
         data.imported = true;
         data.validationDelaySeconds = 0;
         data.files.put("context.vert", options);
@@ -119,6 +120,9 @@ final class PipelineEditing {
         var vs = file(p,root.resolve("context.vert"),"""
             #version 450
             #define DOUBLE(x) ((x)*2)
+            #if 0
+            #include "context.glslh"
+            #endif
             #if DOUBLE(MODE) > 0
             #include "context.glslh"
             #endif
@@ -217,14 +221,42 @@ final class PipelineEditing {
             });
             var vertexGraph = ReadAction.compute(() -> contexts.current(vs).graph());
             var fragmentGraph = ReadAction.compute(() -> contexts.current(fragment).graph());
+            var fragmentText = ReadAction.compute(fragment::getText);
+            file(p, root.resolve("unrelated.glslh"), "const int unrelated = 7;");
+            ReadAction.run(() -> check(contexts.current(fragment).graph() == fragmentGraph,
+                "creating an unrelated file keeps an independent stage"));
             edit(p,header,headerText + "#error unsaved_context_header\n");
             ReadAction.run(() -> {
                 check(contexts.current(header).graph() != vertexGraph, "editing an include renews its owner graph");
                 check(contexts.current(fragment).graph() == fragmentGraph, "an independent stage reuses its graph");
             });
+            edit(p, fragment, fragmentText + "\n// new fragment revision\n");
+            var updatedFragment = ReadAction.compute(() -> contexts.current(fragment).graph());
+            check(updatedFragment != fragmentGraph && updatedFragment.files.values().stream()
+                .anyMatch(f -> f.source.contains("// new fragment revision")), "editing the independent stage renews its graph");
+            edit(p, fragment, fragmentText);
+            ReadAction.run(() -> check(contexts.current(fragment).graph() != updatedFragment,
+                "restoring an independent stage replaces its edited graph"));
             var unsaved = ReadAction.compute(() -> CompilerSupport.request(header,null,NativeCompiler.Operation.CHECK));
             check(compiler.analyze(unsaved).log().contains("unsaved_context_header"),"unsaved included buffer in JNI");
+            var ready = new java.util.concurrent.atomic.AtomicReference<Diagnostics.Input>();
+            await(() -> {
+                ready.set(ReadAction.compute(() -> new Diagnostics().collectInformation(vs)));
+                return ready.get() != null;
+            }, "validation after the unsaved header edit");
+            var failed = new Diagnostics().doAnnotate(ready.get());
+            check(failed != null && failed.issues().stream().anyMatch(i ->
+                i.message().contains("unsaved_context_header") && i.start() == unsaved.units().getFirst().text().lastIndexOf("context.glslh")
+                && i.sources().stream().anyMatch(s -> s.chain().size() == 1 && "Forward".equals(s.origin().pipeline())
+                    && s.failure().file().endsWith("context.glslh"))), "diagnostic follows the active include site " + failed);
+            var headerIssue = failed.issues().stream().filter(i -> i.message().contains("unsaved_context_header"))
+                .findFirst().orElseThrow();
+            var actions = failed.actions(headerIssue);
+            check(actions.stream().anyMatch(a -> a.getText().startsWith("Inspect include chain")) &&
+                actions.stream().anyMatch(a -> a.getText().equals("Open failing line")), "header navigation actions");
             edit(p,header,headerText);
+            ReadAction.run(() -> check(actions.stream().noneMatch(a -> a.isAvailable(p, null, vs)),
+                "old diagnostics cannot navigate after a source edit"));
             app.invokeAndWait(() -> {
                 settings.loadState(configuration(opts, forward, alternate));
                 var matches = contexts.matches(header).stream().map(PipelineContexts.Context::label).toList();
@@ -234,6 +266,13 @@ final class PipelineEditing {
                     ", matches=" + matches + ", selected=" + selected.label());
                 contexts.select(header,contexts.matches(header).getFirst());
                 check("Forward".equals(contexts.current(header).pipeline()),"explicit header choice");
+                var off = configuration(opts, forward, alternate);
+                off.includesEnabled = false;
+                settings.loadState(off);
+                check(contexts.current(header).pipeline() == null && contexts.getState().files.containsKey("context.glslh"),
+                    "header pin suspended");
+                settings.loadState(configuration(opts, forward, alternate));
+                check("Forward".equals(contexts.current(header).pipeline()),"header pin restored");
                 contexts.select(vs,contexts.matches(vs).getFirst());
                 var document = PsiDocumentManager.getInstance(p).getDocument(vs);
                 new Diagnostics.Saved().beforeDocumentSaving(document);
@@ -242,6 +281,19 @@ final class PipelineEditing {
             var diagnostics = new Diagnostics().doAnnotate(jobs);
             check(diagnostics != null && diagnostics.issues().stream().anyMatch(i ->
                 i.message().contains("night_standalone") && i.message().contains("night")), "all-variant save diagnostics");
+            var night = diagnostics.issues().stream().filter(i -> i.message().contains("night_standalone"))
+                .findFirst().orElseThrow();
+            var changeContext = diagnostics.actions(night).stream()
+                .filter(a -> a.getText().startsWith("Switch to failing context") && a.getText().contains("night"))
+                .findFirst().orElseThrow();
+            onEdt(() -> {
+                check(changeContext.isAvailable(p, null, vs), "current diagnostic offers context switch");
+                changeContext.invoke(p, null, vs);
+                check("night".equals(contexts.current(vs).variantId()) && "day".equals(opts.active),
+                    "failing variant pinned locally, project active variant preserved");
+                contexts.select(vs, contexts.matches(vs).getFirst());
+                return true;
+            });
             var inspector = onEdt(() -> {
                 var manager = ToolWindowManager.getInstance(p);
                 var w = manager.getToolWindow("GLSL Inspector");
@@ -338,6 +390,23 @@ final class PipelineEditing {
                 exportFromInspector(button,root.resolve("context-export.spv"),compiler.analyze(req).words());
                 verifyLayoutRetarget(p, root, inspector);
             }
+            onEdt(() -> {
+                perform(p,vs,"GlslSupport.Spirv");
+                var off = configuration(opts, forward, alternate);
+                off.includesEnabled = false;
+                settings.loadState(off);
+                return true;
+            });
+            await(() -> onEdt(() -> find(spv, JLabel.class, l -> "Compilation failed".equals(l.getText())) != null &&
+                find(spv, JButton.class, b -> "Export SPIR-V…".equals(b.getText()) && !b.isEnabled()) != null),
+                "disabling includes invalidates the pending module and prevents stale export");
+            onEdt(() -> {
+                settings.loadState(configuration(opts, forward, alternate));
+                return true;
+            });
+            await(() -> onEdt(() -> find(spv, JButton.class,
+                b -> "Export SPIR-V…".equals(b.getText()) && b.isEnabled()) != null),
+                "re-enabling includes recompiles the module before restoring export");
             onEdt(() -> {
                 contexts.select(vs,contexts.matches(vs).getFirst());
                 contexts.select(vs,contexts.matches(vs).getLast());

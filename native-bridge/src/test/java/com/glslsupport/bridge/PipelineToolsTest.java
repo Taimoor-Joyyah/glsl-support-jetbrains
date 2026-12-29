@@ -20,7 +20,7 @@ class PipelineToolsTest {
         var files = new HashMap<String,Syntax>();
         request.headers().forEach((k,v) -> files.put(k, new Syntax(v)));
         files.put(unit.path(), new Syntax(unit.text()));
-        return new Workspace(files, request.includeRoots(), unit.config().editorDefines(), unit.path());
+        return new Workspace(files, request.includeRoots(), unit.config(), unit.path(), request.includesEnabled());
     }
     @Test void mismatchLinksBothActiveDeclarationsIncludingHeader() {
         var v = unit("s/color.vert", ShaderConfig.Stage.VERTEX, 12,
@@ -28,7 +28,7 @@ class PipelineToolsTest {
         var f = unit("s/color.frag", ShaderConfig.Stage.FRAGMENT, 12,
             "#version 450\nlayout(location=3) in vec4 tint;\nlayout(location=0) out vec4 c; void main(){c=tint;}", Map.of());
         var headers = Map.of("s/out.glslh", "#if 0\nout int tint;\n#endif\nlayout(location=3) out vec3 tint;\n");
-        var request = new NativeCompiler.Request(12, NativeCompiler.Operation.LINK, List.of(v,f), headers, List.of());
+        var request = new NativeCompiler.Request(12, NativeCompiler.Operation.LINK, List.of(v,f), headers, List.of(), true);
         var result = NativeCompiler.compile(request);
         assertFalse(result.success());
         var problems = PipelineDiagnostics.collect(request, result, List.of(graph(request,v),graph(request,f)));
@@ -42,7 +42,7 @@ class PipelineToolsTest {
             var u = unit("s/compute.comp", ShaderConfig.Stage.COMPUTE, 12, "#version 450\nlayout(local_size_x=1) in;\n" +
                 (parse ? "#include \"bad.glslh\"\nvoid main(){}" : "void helper(){}"), Map.of());
             var req = new NativeCompiler.Request(12, NativeCompiler.Operation.LINK, List.of(u),
-                Map.of("s/bad.glslh", "#error header_problem\n"), List.of());
+                Map.of("s/bad.glslh", "#error header_problem\n"), List.of(), true);
             var result = NativeCompiler.compile(req);
             assertFalse(result.success());
             var issues = PipelineDiagnostics.collect(req, result, List.of(graph(req,u)));
@@ -67,7 +67,7 @@ class PipelineToolsTest {
                 void main(){}
                 """, Map.of("MODE",mode,"LIGHTS","8"));
             var request = new NativeCompiler.Request(0, NativeCompiler.Operation.TRACE, List.of(vertex),
-                Map.of("s/common.glslh","#define HEADER 1\n","lib/common.glslh","#define HEADER 3\n"), List.of("lib"));
+                Map.of("s/common.glslh","#define HEADER 1\n","lib/common.glslh","#define HEADER 3\n"), List.of("lib"), true);
             var result = NativeCompiler.compile(request);
             assertTrue(result.success(), result.log());
             var entries = PreprocessorTrace.entries(request, result, Map.of("MODE",mode,"LIGHTS","1"),Map.of("LIGHTS","8"));

@@ -11,17 +11,6 @@ def digest(path):
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
-def used_by_viewer(path):
-    name = path.relative_to(PAGES).as_posix()
-    if not name.startswith("mathjax/"):
-        return True
-    if name.startswith("mathjax/jax/output/SVG/fonts/"):
-        return name.startswith("mathjax/jax/output/SVG/fonts/TeX/")
-    return (name in {"mathjax/MathJax.js", "mathjax/config/TeX-AMS-MML_SVG.js"} or
-            name.startswith(("mathjax/extensions/", "mathjax/jax/input/", "mathjax/jax/element/",
-                             "mathjax/jax/output/SVG/", "mathjax/localization/")))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", type=Path, required=True)
@@ -31,12 +20,17 @@ def main():
     snapshot = {name: (original, formatted) for name, original, formatted in
                 (row.split("\t") for row in (ROOT / "test-data/reference/khronos-snapshot.tsv").read_text().splitlines())}
     official = sorted(PAGES / name for name in snapshot if name.endswith(".xhtml"))
-    files = sorted(p for p in PAGES.rglob("*") if p.is_file() and used_by_viewer(p))
+    assets = dict(row.split("\t") for row in
+                  (ROOT / "test-data/reference/offline-assets.tsv").read_text().splitlines())
+    files = sorted(p for p in PAGES.rglob("*") if p.is_file()
+                   and (not p.is_relative_to(PAGES / "mathjax") or p.relative_to(PAGES).as_posix() in assets))
     math = [p for p in files if p.is_relative_to(PAGES / "mathjax")]
     catalog = []
     for path in files:
         name = path.relative_to(PAGES).as_posix()
         sha = digest(path)
+        if name in assets and sha != assets[name]:
+            raise ValueError("Offline asset differs from its recorded edition: " + name)
         if name in snapshot and sha != snapshot[name][1]:
             raise ValueError("Reference differs from its recorded edition: " + name)
         kind = ("upstream" if path in official else "math" if name.startswith("mathjax/")

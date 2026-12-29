@@ -10,17 +10,20 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.*;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.psi.*;
+import com.intellij.psi.search.FileTypeIndex;
+import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.util.*;
 import com.intellij.util.messages.Topic;
 import java.util.*;
 import org.jetbrains.annotations.NotNull;
 
 @State(name = "GlslEditorContexts", storages = @Storage(StoragePathMacros.WORKSPACE_FILE))
-public final class PipelineContexts implements PersistentStateComponent<PipelineContexts.Choices> {
+public final class PipelineContexts implements PersistentStateComponent<PipelineContexts.Choices>, com.intellij.openapi.Disposable {
     public interface Listener { void contextsChanged(); }
     static final Topic<Listener> CHANGED = Topic.create("GLSL editor context changed", Listener.class);
     public static final class Pin {
         public String pipeline = "", root = "", stage = "";
+        public String variant = "";
         public Pin() {}
         Pin(Context c) {
             if (c.pipeline() != null) {
@@ -51,7 +54,8 @@ public final class PipelineContexts implements PersistentStateComponent<Pipeline
                 if (!key.equals(path)) headers.put(key, syntax.source);
             });
             return new NativeCompiler.Request(config.vulkan(), op,
-                List.of(new NativeCompiler.Unit(path, graph.files.get(path).source, config)), headers, includeRoots);
+                List.of(new NativeCompiler.Unit(path, graph.files.get(path).source, config)), headers, includeRoots,
+                graph.includesEnabled());
         }
     }
 
@@ -85,7 +89,12 @@ public final class PipelineContexts implements PersistentStateComponent<Pipeline
     }
     private Choices choices = new Choices();
     final SimpleModificationTracker selectionChanges = new SimpleModificationTracker();
-    public PipelineContexts(Project project) { this.project = project; }
+    final SimpleModificationTracker shaderStructure = new SimpleModificationTracker();
+    public PipelineContexts(Project project) {
+        this.project = project;
+        ShaderChanges.watchStructure(project, this, shaderStructure::incModificationCount);
+    }
+    @Override public void dispose() {}
     public static PipelineContexts of(Project project) { return project.getService(PipelineContexts.class); }
     public synchronized Choices getState() {
         var copy = new Choices();
@@ -106,16 +115,34 @@ public final class PipelineContexts implements PersistentStateComponent<Pipeline
         }, project.getDisposed());
     }
     public void select(PsiFile file, Context choice) {
+        savePin(file, choice == null ? null : new Pin(choice));
+    }
+    private void savePin(PsiFile file, Pin choice) {
         String path = Settings.relative(project, ProjectAccess.key(file));
         synchronized (this) {
             if (choice == null) choices.files.remove(path);
-            else choices.files.put(path, new Pin(choice));
+            else choices.files.put(path, choice);
             selectionChanges.incModificationCount();
         }
         notifyChanged(project);
     }
     synchronized boolean automatic(PsiFile file) {
         return !choices.files.containsKey(Settings.relative(project, ProjectAccess.key(file)));
+    }
+    void selectVariant(PsiFile file, PsiFile root, String variant) {
+        var pin = new Pin();
+        pin.root = Settings.relative(project, ProjectAccess.key(root));
+        pin.variant = variant;
+        savePin(file, pin);
+    }
+    void clearVariantOverride(PsiFile file) {
+        var path = Settings.relative(project, ProjectAccess.key(file));
+        synchronized (this) {
+            var pin = choices.files.get(path);
+            if (pin == null || pin.variant.isEmpty()) return;
+            // Keep an explicit file-variant choice when a diagnostic's local override is removed.
+            savePin(file, new Pin());
+        }
     }
     public List<Context> matches(PsiFile file) {
         var owner = cache(project);
@@ -154,16 +181,68 @@ public final class PipelineContexts implements PersistentStateComponent<Pipeline
     public Context current(PsiFile file) {
         var options = matches(file);
         String path = Settings.relative(project, ProjectAccess.key(file));
+        Pin pin;
         synchronized (this) {
-            var pin = choices.files.get(path);
-            if (pin != null && !pin.pipeline.isEmpty()) {
-                for (var c : options) if (pin.matches(c)) return c;
-                choices.files.remove(path);
-                pin = null;
-            }
-            if (pin == null && options.size() == 1) return options.getFirst();
+            pin = choices.files.get(path);
         }
+        if (pin != null && (!pin.pipeline.isEmpty() || !pin.variant.isEmpty())) {
+            var settings = Settings.of(project);
+            if (!pin.pipeline.isEmpty()) {
+                for (var c : options) if (pin.matches(c)) return c;
+            } else if (path.equals(pin.root) || settings.getState().includesEnabled) {
+                var full = Workspace.resolvePath(Objects.requireNonNullElse(project.getBasePath(), ""), pin.root);
+                var root = full == null ? null : ProjectAccess.psi(project, full);
+                if (root != null && settings.variants(root).stream().anyMatch(v -> v.id.equals(pin.variant))) {
+                    var c = build(root, null, "", pin.variant);
+                    if (c.graph().visible(full).contains(ProjectAccess.key(file))) return c;
+                }
+            }
+            if (!settings.getState().includesEnabled && !path.equals(pin.root)) {
+                var pipeline = settings.pipelines().get(pin.pipeline);
+                if (pin.pipeline.isEmpty() || pipeline != null && pipeline.stages.stream().anyMatch(b ->
+                    Settings.relative(project, b.file).equals(pin.root) && b.stage.equals(pin.stage)))
+                    return standalone(file);
+            }
+            synchronized (this) { choices.files.remove(path, pin); }
+        }
+        if ((pin == null || !pin.pipeline.isEmpty() || !pin.variant.isEmpty()) && options.size() == 1)
+            return options.getFirst();
         return standalone(file);
+    }
+    /** Cross-context scans run only on explicit refactoring requests. Include inactive inputs as
+     * candidates so an uncertain condition can never silently remove a required reference. */
+    List<Context> affected(PsiFile file) {
+        return affected(List.of(file));
+    }
+    List<Context> affected(Collection<PsiFile> files) {
+        if (files.isEmpty()) return List.of();
+        var settings = Settings.of(project);
+        var paths = new HashSet<String>();
+        for (var f : files) paths.add(ProjectAccess.key(f));
+        var roots = new LinkedHashSet<>(files);
+        if (settings.getState().includesEnabled) {
+            for (var v : FileTypeIndex.getFiles(GlslLanguage.Type.INSTANCE, GlobalSearchScope.projectScope(project))) {
+                ProgressManager.checkCanceled();
+                var candidate = PsiManager.getInstance(project).findFile(v);
+                if (candidate != null && !Collections.disjoint(ProjectAccess.sources(candidate).files.keySet(), paths))
+                    roots.add(candidate);
+            }
+        }
+        var result = new ArrayList<Context>();
+        for (var root : roots)
+            for (var v : settings.variants(root)) {
+                ProgressManager.checkCanceled();
+                result.add(build(root, null, "", v.id));
+            }
+        for (var pipeline : settings.pipelines().values())
+            for (var b : pipeline.stages) {
+                ProgressManager.checkCanceled();
+                var source = Workspace.resolvePath(Objects.requireNonNullElse(project.getBasePath(), ""), b.file);
+                var root = source == null ? null : ProjectAccess.psi(project, source);
+                if (root != null && !Collections.disjoint(ProjectAccess.sources(root).files.keySet(), paths))
+                    result.add(binding(pipeline, b, null));
+            }
+        return List.copyOf(result);
     }
     Context standalone(PsiFile file) {
         return CachedValuesManager.getManager(project).getCachedValue(cache(file), () -> {

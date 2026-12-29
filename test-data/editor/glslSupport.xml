@@ -1,6 +1,7 @@
 <project version="4">
   <component name="GlslSupport">
     <option name="imported" value="true"/>
+    <option name="includesEnabled" value="true"/>
     <option name="target" value="0"/>
     <option name="fallback" value="VERTEX"/>
     <option name="includes"><list><option value="shaders/include"/><option value="shared/glsl"/></list></option>

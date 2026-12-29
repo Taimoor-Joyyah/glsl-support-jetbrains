@@ -108,6 +108,9 @@ public final class SettingsUI implements Configurable {
     private final JComboBox<String> delay = new JComboBox<>(new String[] {
         "After each edit", "5 seconds", "6 seconds", "7 seconds", "8 seconds", "9 seconds", "10 seconds"});
     private final Project project;
+    private final JCheckBox includeSupport = new JCheckBox("Enable GLSL #include support");
+    private JBTabbedPane tabs;
+    private boolean showIncludes;
     private final JComboBox<String> target = new JComboBox<>(TARGETS);
     private final JComboBox<ShaderConfig.Stage> stage = new JComboBox<>(ShaderConfig.Stage.values());
     final Grid rules = new Grid("Folder or file", "Target"), includes = new Grid("Include directory"),
@@ -117,6 +120,21 @@ public final class SettingsUI implements Configurable {
     private String original;
     public SettingsUI(Project project) {
         this.project = project;
+        includeSupport.addItemListener(event -> {
+            includes.commit();
+            enableDirectories(includeSupport.isSelected());
+        });
+    }
+    private void enableDirectories(boolean enabled) {
+        includes.table.setEnabled(enabled);
+        for (var button : includes.buttons.getComponents()) button.setEnabled(enabled);
+        for (var button : includes.rowButtons.getComponents()) button.setEnabled(enabled);
+    }
+    static void openIncludes(Project project) {
+        ShowSettingsUtil.getInstance().showSettingsDialog(project, SettingsUI.class, ui -> {
+            ui.showIncludes = true;
+            if (ui.tabs != null) ui.tabs.setSelectedIndex(ui.tabs.indexOfTab("Includes"));
+        });
     }
     public String getDisplayName() {
         return "GLSL Support";
@@ -134,7 +152,7 @@ public final class SettingsUI implements Configurable {
         return p;
     }
     public JComponent createComponent() {
-        var tabs = new JBTabbedPane();
+        tabs = new JBTabbedPane();
         var choices = new ShaderChoices(project);
         pipelines = new PipelinePanel(project, choices);
         choices.complete(rules.table, 0, row -> "", choices::files);
@@ -159,7 +177,15 @@ public final class SettingsUI implements Configurable {
         macros.table.getColumnModel().getColumn(1).setCellEditor(
             new DefaultCellEditor(new JComboBox<>(stageNames)));
         tabs.addTab("Targets", GlslIcons.FILE, general);
-        tabs.addTab("Includes", com.intellij.icons.AllIcons.Nodes.Folder, includes);
+        var includePage = new JPanel(new BorderLayout(0, 8));
+        var description = form();
+        description.add(includeSupport);
+        description.add(new JBLabel("<html>Resolve headers while editing and compiling. Disabled by default since 1.4."
+            + "<br>Quoted paths search beside the shader first. Angle brackets use only the directories below.</html>"));
+        includePage.add(description, BorderLayout.NORTH);
+        includePage.add(includes);
+        tabs.addTab("Includes", com.intellij.icons.AllIcons.Nodes.Folder, includePage);
+        if (showIncludes) tabs.setSelectedComponent(includePage);
         tabs.addTab("Stage macros", com.intellij.icons.AllIcons.Nodes.Constant, macros);
         tabs.addTab("Pipelines", GlslIcons.PIPELINE, pipelines);
         var editor = form();
@@ -192,7 +218,7 @@ public final class SettingsUI implements Configurable {
     }
     private String snapshot() {
         return Arrays.deepToString(new Object[] {target.getSelectedItem(), stage.getSelectedItem(),
-            delay.getSelectedIndex(), rules.rows().toArray(), includes.rows().toArray(), macros.rows().toArray(),
+            delay.getSelectedIndex(), includeSupport.isSelected(), rules.rows().toArray(), includes.rows().toArray(), macros.rows().toArray(),
             flags.values().stream().map(AbstractButton::isSelected).toArray()});
     }
     public boolean isModified() {
@@ -207,6 +233,8 @@ public final class SettingsUI implements Configurable {
         stage.setSelectedItem(Settings.stage(d.fallback));
         rules.rows(
             d.targets.entrySet().stream().map(e -> new String[] {e.getKey(), target(e.getValue())}).toList());
+        includeSupport.setSelected(d.includesEnabled);
+        enableDirectories(d.includesEnabled);
         includes.rows(d.includes.stream().map(v -> new String[] {v}).toList());
         macros.rows(d.stageMacros.entrySet().stream().map(e -> new String[] {e.getKey(), e.getValue()}).toList());
         pipelines.reset();
@@ -229,10 +257,12 @@ public final class SettingsUI implements Configurable {
         for (var row : rules.rows())
             if (!Arrays.asList(TARGETS).contains(row[1]))
                 throw new ConfigurationException("Choose a target for " + row[0]);
-        pipelines.apply();
+        String fallback = Objects.requireNonNull(stage.getSelectedItem()).toString();
+        pipelines.apply(fallback, newMacros);
         d.target = target((String) target.getSelectedItem());
         d.validationDelaySeconds = delay.getSelectedIndex() == 0 ? 0 : 4 + delay.getSelectedIndex();
-        d.fallback = Objects.requireNonNull(stage.getSelectedItem()).toString();
+        d.fallback = fallback;
+        d.includesEnabled = includeSupport.isSelected();
         d.targets.clear();
         for (var r : rules.rows()) d.targets.put(r[0], target(r[1]));
         d.includes = new ArrayList<>(includes.rows().stream().map(r -> r[0]).toList());

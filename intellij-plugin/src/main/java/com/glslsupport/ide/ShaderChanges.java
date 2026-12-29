@@ -16,6 +16,30 @@ import org.jetbrains.annotations.NotNull;
 
 final class ShaderChanges {
     private ShaderChanges() {}
+    // The global VFS counter also advances on lazy file discovery in a clean IDE.
+    // Only real structure events can introduce a new shader consumer during preview.
+    static void watchStructure(Project project, Disposable parent, Runnable changed) {
+        ApplicationManager.getApplication().getMessageBus().connect(parent).subscribe(
+            VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
+                public void after(@NotNull List<? extends VFileEvent> events) {
+                    for (var event : events) {
+                        if (event instanceof VFileContentChangeEvent || event instanceof VFilePropertyChangeEvent property
+                            && !VirtualFile.PROP_NAME.equals(property.getPropertyName())) continue;
+                        if (!(event.getFileSystem() instanceof LocalFileSystem)) continue;
+                        var file = event.getFile();
+                        var base = project.getBasePath();
+                        if (base == null || event.getPath().startsWith(base + "/")
+                            || event instanceof VFileMoveEvent || event instanceof VFilePropertyChangeEvent
+                            || file != null && (file.isDirectory() && event instanceof VFileDeleteEvent
+                                || com.intellij.openapi.fileTypes.FileTypeRegistry.getInstance()
+                                    .getFileTypeByFileName(file.getName()) == GlslLanguage.Type.INSTANCE)) {
+                            changed.run();
+                            break;
+                        }
+                    }
+                }
+            });
+    }
     static void watch(Project project, Disposable parent, Supplier<Set<String>> paths,
                       boolean followsEditorContext, Runnable changed) {
         var settings = Settings.of(project).changes;

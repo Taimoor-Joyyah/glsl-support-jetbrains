@@ -50,7 +50,7 @@ class RegressionTest {
         String shader = "float rootValue;\n#define ENABLE 1\n#include \"read.glslh\"\nvoid main(){}";
         String header = "#ifdef ENABLE\nfloat readValue(){return rootValue;}\n#endif";
         var model = new Workspace(Map.of("shader.vert", new Syntax(shader), "read.glslh", new Syntax(header)),
-            List.of(), Map.of(), "shader.vert");
+            List.of(), Map.of(), "shader.vert", true);
         var offset = header.indexOf("rootValue");
         assertTrue(model.active("read.glslh", offset));
         assertEquals("shader.vert", model.resolve("read.glslh", offset).getFirst().file());
@@ -87,7 +87,7 @@ class RegressionTest {
         String inner = "#if MODE == 2\n#define FROM_INCLUDE 9\nfloat exported;\n#endif";
         var w = new Workspace(Map.of("a.vert", new Syntax(main), "inner.glslh", new Syntax(inner), "config.glslh",
                                   new Syntax(config)),
-            List.of(), Map.of());
+            List.of(), Map.of(), "a.vert", true);
         assertTrue(w.active("a.vert", main.indexOf("enabled")));
         assertEquals("inner.glslh", w.resolve("a.vert", main.lastIndexOf("exported")).getFirst().file());
     }

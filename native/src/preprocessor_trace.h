@@ -6,6 +6,7 @@ struct Listener {
                        const char *name, const char *value) = 0;
 };
 inline thread_local Listener *listener = nullptr;
+inline thread_local bool includesEnabled = false;
 }
 
 // Called from the pinned glslang preprocessor. Negative string numbers are compiler preambles.

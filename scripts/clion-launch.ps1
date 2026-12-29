@@ -4,6 +4,14 @@ function New-GlslClionLauncher([string]$Sdk,[string]$Profile,[string]$OptionsFil
     $settings=@('-Xmx1600m','--enable-native-access=ALL-UNNAMED')
     foreach($dir in @('config','system','plugins','log')){
         $path=Join-Path $Profile $dir
+        # A CLion patch update can reuse an existing test configuration on the same platform line.
+        # Keep the sandbox's plugins, indexing data, logs and results specific to this new build.
+        if($dir -eq 'config' -and $env:GLSL_CLION_TEST_BUILD) {
+            $branch=($info.buildNumber -split '\.')[0]
+            if($env:GLSL_CLION_TEST_BUILD -notmatch "^$branch\.\d+\.\d+$"){throw 'Expected a CLion test build on the same release line'}
+            $path=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../build/ide-tests/CL-$env:GLSL_CLION_TEST_BUILD/config")).Path
+            Write-Host "Using existing CLion test configuration $path"
+        }
         New-Item -ItemType Directory -Force $path | Out-Null
         $settings+="-Didea.$dir.path=$path"
     }

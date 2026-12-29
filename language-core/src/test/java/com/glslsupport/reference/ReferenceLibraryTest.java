@@ -53,7 +53,7 @@ class ReferenceLibraryTest {
         offline = true;
         var reopened = library();
         assertTrue(Files.readString(reopened.get("glGet.xhtml")).contains("glGetIntegerv"));
-        assertTrue(Files.size(reopened.get("mathjax/extensions/MathML/content-mathml.js")) > 0);
+        assertTrue(Files.size(reopened.get("mathjax/startup.js")) > 0);
         assertTrue(requests.isEmpty());
     }
     @Test void fetchesOnlyOfficialKhronosAndReformatsBeforePublishingToCache() throws Exception {

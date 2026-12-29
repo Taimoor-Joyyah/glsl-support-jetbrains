@@ -33,10 +33,17 @@ struct glsl_result : glsl_support_trace::Listener {
 };
 
 namespace {
-struct TraceScope {
+struct PreprocessorScope {
     glsl_support_trace::Listener *previous = glsl_support_trace::listener;
-    explicit TraceScope(glsl_support_trace::Listener *current) { glsl_support_trace::listener = current; }
-    ~TraceScope() { glsl_support_trace::listener = previous; }
+    bool previousIncludes = glsl_support_trace::includesEnabled;
+    PreprocessorScope(glsl_support_trace::Listener *current, bool includesEnabled) {
+        glsl_support_trace::listener = current;
+        glsl_support_trace::includesEnabled = includesEnabled;
+    }
+    ~PreprocessorScope() {
+        glsl_support_trace::listener = previous;
+        glsl_support_trace::includesEnabled = previousIncludes;
+    }
 };
 struct CompilerProcess {
     CompilerProcess() {
@@ -64,6 +71,8 @@ class SnapshotIncludes final : public glslang::TShader::Includer {
 
   public:
     explicit SnapshotIncludes(const glsl_request &request) {
+        if (!request.includes_enabled)
+            return;
         for (size_t i = 0; i < request.header_count; ++i) {
             auto &h = request.headers[i];
             if (!h.path || !h.text)
@@ -210,8 +219,10 @@ std::string reflect(const glslang::TIntermediate &ir) {
 }
 
 void compile(const glsl_request &r, glsl_result &out) {
-    if (!r.units || r.unit_count == 0 || r.unit_count > EShLangCount || (r.header_count && !r.headers) ||
-        (r.root_count && !r.include_roots) || (r.vulkan && (r.vulkan < 10 || r.vulkan > 14)) ||
+    if (!r.units || r.unit_count == 0 || r.unit_count > EShLangCount ||
+        (r.includes_enabled != 0 && r.includes_enabled != 1) ||
+        (r.includes_enabled && ((r.header_count && !r.headers) || (r.root_count && !r.include_roots))) ||
+        (r.vulkan && (r.vulkan < 10 || r.vulkan > 14)) ||
         r.operation < GLSL_CHECK || r.operation > GLSL_TRACE ||
         (r.operation != GLSL_CHECK && r.operation != GLSL_LINK && r.unit_count != 1))
         throw std::invalid_argument("Invalid compiler request");
@@ -240,7 +251,9 @@ void compile(const glsl_request &r, glsl_result &out) {
         const char *text = source.c_str();
         const char *name = u.source.path;
         shader.setStringsWithLengthsAndNames(&text, nullptr, &name, 1);
-        std::string preamble = "#extension GL_GOOGLE_include_directive : enable\n";
+        std::string preamble;
+        if (r.includes_enabled)
+            preamble = "#extension GL_GOOGLE_include_directive : enable\n";
         for (size_t j = 0; j < u.define_count; ++j) {
             if (!u.defines[j].name || !u.defines[j].value)
                 throw std::invalid_argument("Invalid macro");
@@ -257,7 +270,7 @@ void compile(const glsl_request &r, glsl_result &out) {
                                 r.vulkan ? spvVersions[r.vulkan - 10] : glslang::EShTargetSpv_1_0);
         }
         shader.setDebugInfo(spirv);
-        TraceScope trace(r.operation == GLSL_TRACE ? &out : nullptr);
+        PreprocessorScope scope(r.operation == GLSL_TRACE ? &out : nullptr, r.includes_enabled != 0);
         bool ok = shader.parse(GetDefaultResources(), 110, false, messages, includes);
         out.log += shader.getInfoLog();
         if (r.operation == GLSL_LINK)
@@ -304,7 +317,7 @@ void compile(const glsl_request &r, glsl_result &out) {
 }
 } // namespace
 extern "C" {
-unsigned glsl_abi_version() { return 2; }
+unsigned glsl_abi_version() { return 3; }
 glsl_result *glsl_compile(const glsl_request *r) {
     auto out = std::unique_ptr<glsl_result>(new (std::nothrow) glsl_result);
     if (!out)

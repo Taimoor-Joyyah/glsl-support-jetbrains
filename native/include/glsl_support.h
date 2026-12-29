@@ -56,6 +56,8 @@ typedef struct {
     size_t header_count;
     const char *const *include_roots;
     size_t root_count;
+    /* 0 rejects active directives without reading headers or roots. Only 1 opts in. */
+    int includes_enabled;
 } glsl_request;
 typedef struct glsl_result glsl_result;
 GLSL_API unsigned glsl_abi_version(void);

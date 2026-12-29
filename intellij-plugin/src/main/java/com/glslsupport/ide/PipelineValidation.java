@@ -33,6 +33,10 @@ public final class PipelineValidation extends JPanel implements Disposable {
     private final JLabel status = new JLabel();
     private final JButton cancel = new JButton("Cancel");
     private final JButton rerun = new JButton("Rerun");
+    private final JButton switchContext = new JButton("Switch to failing context");
+    private final JButton chain = new JButton("Inspect include chain");
+    private final JButton includeSettings = new JButton("Open Include Settings");
+    private final Map<DefaultMutableTreeNode, Diagnostics.Source> sources = new IdentityHashMap<>();
     private String selectedPipeline;
     private volatile Set<String> paths = Set.of();
     private volatile long generation;
@@ -65,6 +69,19 @@ public final class PipelineValidation extends JPanel implements Disposable {
         var buttons = new JPanel(new FlowLayout(FlowLayout.LEADING));
         buttons.add(rerun);
         buttons.add(cancel);
+        buttons.add(switchContext);
+        buttons.add(chain);
+        buttons.add(includeSettings);
+        switchContext.addActionListener(e -> {
+            var source = sources.get(tree.getLastSelectedPathComponent());
+            if (source != null && !stale) DiagnosticActions.switchTo(project, source);
+        });
+        chain.addActionListener(e -> {
+            var source = sources.get(tree.getLastSelectedPathComponent());
+            if (source != null && !stale) DiagnosticActions.showChain(project, source);
+        });
+        includeSettings.addActionListener(e -> SettingsUI.openIncludes(project));
+        updateActions();
         bar.add(buttons, BorderLayout.WEST);
         bar.add(status, BorderLayout.CENTER);
         rerun.addActionListener(e -> start());
@@ -74,6 +91,7 @@ public final class PipelineValidation extends JPanel implements Disposable {
         raw.getAccessibleContext().setAccessibleName("Original compiler log");
         tree.getAccessibleContext().setAccessibleName("Pipeline validation results");
         tree.addTreeSelectionListener(e -> {
+            updateActions();
             var selected = (DefaultMutableTreeNode) tree.getLastSelectedPathComponent();
             while (selected != null && selected.getUserObject() instanceof Item item) {
                 if (item.log() != null) {
@@ -99,6 +117,13 @@ public final class PipelineValidation extends JPanel implements Disposable {
         add(split);
         ShaderChanges.watch(project, this, () -> paths, false, this::markStale);
     }
+    private void updateActions() {
+        var selected = tree.getLastSelectedPathComponent();
+        var source = sources.get(selected);
+        switchContext.setVisible(!stale && source != null);
+        chain.setVisible(!stale && source != null && !source.chain().isEmpty());
+        includeSettings.setVisible(!stale && selected != null && selected.toString().contains(DiagnosticActions.DISABLED));
+    }
     private void markStale() {
         if (!SwingUtilities.isEventDispatchThread()) {
             long ticket = generation;
@@ -106,9 +131,12 @@ public final class PipelineValidation extends JPanel implements Disposable {
             return;
         }
         stale = true;
+        if (cancel.isEnabled()) stop();
+        updateActions();
         updateStatus();
     }
     private void navigate() {
+        if (stale) return;
         if (!(tree.getLastSelectedPathComponent() instanceof DefaultMutableTreeNode n)) return;
         var location = ((Item)n.getUserObject()).location();
         if (location != null) {
@@ -139,6 +167,7 @@ public final class PipelineValidation extends JPanel implements Disposable {
         Set<String> watched = java.util.concurrent.ConcurrentHashMap.newKeySet();
         paths = watched;
         root.removeAllChildren();
+        sources.clear();
         model.reload();
         raw.setText("");
         stale = false;
@@ -153,6 +182,7 @@ public final class PipelineValidation extends JPanel implements Disposable {
                 if (ticket != generation) return;
                 running = indicator;
                 var jobs = ReadAction.computeBlocking(() -> prepare(names, watched, ticket, indicator));
+                indicator.setIndeterminate(false);
                 for (int i = 0; i < jobs.size(); i++) {
                     indicator.checkCanceled();
                     if (ticket != generation) return;
@@ -170,7 +200,8 @@ public final class PipelineValidation extends JPanel implements Disposable {
                         var issues = PipelineDiagnostics.collect(input.request(), result,
                             input.stages().stream().map(PipelineContexts.Context::graph).toList());
                         indicator.checkCanceled();
-                        post(ticket, () -> append(name, input, result, issues));
+                        var locations = ReadAction.computeBlocking(() -> sources(input, issues));
+                        post(ticket, () -> append(name, input, result, issues, locations));
                     } catch (ProcessCanceledException cancelled) {
                         throw cancelled;
                     } catch (RuntimeException | LinkageError error) {
@@ -232,8 +263,27 @@ public final class PipelineValidation extends JPanel implements Disposable {
         if (!success) tree.expandPath(new TreePath(pipeline.getPath()));
         if (root.getChildCount() == 1) tree.setSelectionPath(new TreePath(pipeline.getPath()));
     }
+    private static Map<PipelineDiagnostics.Location, Diagnostics.Source> sources(CompilerSupport.PipelineInput input,
+            List<PipelineDiagnostics.Issue> issues) {
+        var result = new IdentityHashMap<PipelineDiagnostics.Location, Diagnostics.Source>();
+        for (var issue : issues) {
+            for (var loc : issue.locations()) {
+                var stages = issue.stage() < 0 ? input.stages() : List.of(input.stages().get(issue.stage()));
+                var possible = stages.stream().filter(c -> c.graph().visible(ProjectAccess.key(c.root()))
+                    .contains(loc.path())).toList();
+                if (possible.size() != 1) continue;
+                var stage = possible.getFirst();
+                var origin = Diagnostics.Origin.of(stage);
+                result.put(loc, new Diagnostics.Source(origin,
+                    new Diagnostics.Site(loc.path(), loc.offset(), loc.offset(), loc.line()),
+                    Diagnostics.chain(stage.graph(), origin.root(), loc.path())));
+            }
+        }
+        return result;
+    }
     private void append(String name, CompilerSupport.PipelineInput input, NativeCompiler.Result r,
-                        List<PipelineDiagnostics.Issue> issues) {
+                        List<PipelineDiagnostics.Issue> issues,
+                        Map<PipelineDiagnostics.Location, Diagnostics.Source> locations) {
         var pipeline = new DefaultMutableTreeNode(new Item(name + (r.success() ? " · Passed" : " · Failed"), null, r.log()));
         var stages = new ArrayList<DefaultMutableTreeNode>();
         for (var c : input.stages()) {
@@ -246,8 +296,12 @@ public final class PipelineValidation extends JPanel implements Disposable {
             var problem = new DefaultMutableTreeNode(new Item(issue.severity() + " · " +
                 issue.message().lines().findFirst().orElse(""), where, null));
             (issue.stage() < 0 ? pipeline : stages.get(issue.stage())).add(problem);
-            for (var loc : issue.locations())
-                problem.add(new DefaultMutableTreeNode(new Item(loc.label(), loc, null)));
+            if (where != null && locations.containsKey(where)) sources.put(problem, locations.get(where));
+            for (var loc : issue.locations()) {
+                var child = new DefaultMutableTreeNode(new Item(loc.label(), loc, null));
+                if (locations.containsKey(loc)) sources.put(child, locations.get(loc));
+                problem.add(child);
+            }
         }
         if (issues.isEmpty() && !r.success() && !r.log().isBlank()) pipeline.add(node(r.log().strip()));
         insert(pipeline, null, r.success());

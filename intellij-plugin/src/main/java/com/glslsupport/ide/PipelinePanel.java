@@ -140,7 +140,7 @@ public final class PipelinePanel extends JPanel {
             var previous = draft.get(selected);
             var next = capture();
             var allowed = TYPES.get(next.type);
-            if (!allowed.isEmpty() && next.stages.stream().anyMatch(s -> !allowed.contains(s.stage))) {
+            if (!allowed.isEmpty() && next.stages.stream().anyMatch(s -> !allowed.contains(effectiveStage(s)))) {
                 loading = true;
                 type.setSelectedItem(previous.type);
                 loading = false;
@@ -202,6 +202,16 @@ public final class PipelinePanel extends JPanel {
         selected = name;
         showPipeline(draft.get(name));
     }
+    private String effectiveStage(Settings.StageFile b) {
+        var state = Settings.of(project).getState();
+        return effectiveStage(b, state.fallback, state.stageMacros);
+    }
+    private String effectiveStage(Settings.StageFile b, String fallback, Map<String,String> macros) {
+        if (!b.stage.isBlank()) return b.stage;
+        if (com.glslsupport.lang.Workspace.resolvePath("", b.file) == null) return "";
+        String path = Settings.relative(project, b.file);
+        return Settings.of(project).effective(path, b.variant, fallback, macros).stage().name();
+    }
     private void showPipeline(Settings.Pipeline p) {
         loading = true;
         try {
@@ -220,17 +230,12 @@ public final class PipelinePanel extends JPanel {
                 var remaining = new ArrayList<>(p.stages);
                 for (String stage : preset) {
                     var binding = remaining.stream()
-                                      .filter(s
-                                          -> s.stage.equals(stage)
-                                              || s.stage.isEmpty()
-                                                  && ShaderConfig.Stage.fromPath(s.file)
-                                                      .map(Enum::name)
-                                                      .orElse("")
-                                                      .equals(stage))
+                                      .filter(s -> effectiveStage(s).equals(stage))
                                       .findFirst();
                     binding.ifPresent(remaining::remove);
                     rows.add(new String[] {
-                        stage, binding.map(s -> s.file).orElse(""), binding.map(s -> s.variant).orElse("")});
+                        binding.isPresent() && binding.get().stage.isBlank() ? AUTO : stage,
+                        binding.map(s -> s.file).orElse(""), binding.map(s -> s.variant).orElse("")});
                 }
                 for (var extra : remaining)
                     rows.add(new String[] {extra.stage.isEmpty() ? AUTO : extra.stage, extra.file, extra.variant});
@@ -295,8 +300,13 @@ public final class PipelinePanel extends JPanel {
         return Settings.of(project).pipelines().values().stream().map(Settings.Pipeline::snapshot).toList();
     }
     void apply() throws ConfigurationException {
-        if (!modified())
-            return;
+        var data = Settings.of(project).getState();
+        apply(data.fallback, data.stageMacros);
+    }
+    void apply(String fallback, Map<String,String> macros) throws ConfigurationException {
+        var data = Settings.of(project).getState();
+        boolean editing = modified();
+        if (!editing && fallback.equals(data.fallback) && macros.equals(data.stageMacros)) return;
         if (!persisted.equals(storedSnapshot()))
             throw new ConfigurationException(
                 "Another editor saved these pipelines. Reload or reset before saving your changes.");
@@ -307,12 +317,14 @@ public final class PipelinePanel extends JPanel {
                     throw new ConfigurationException("Invalid definition in " + p.name + ": " + macro);
             var assigned = new HashSet<String>();
             for (var b : p.stages) {
-                String stage =
-                    b.stage.isBlank() ? ShaderConfig.Stage.fromPath(b.file).map(Enum::name).orElse("") : b.stage;
+                if (com.glslsupport.lang.Workspace.resolvePath("", b.file) == null)
+                    throw new ConfigurationException("Invalid shader path in " + p.name + ": " + b.file);
+                String stage = effectiveStage(b, fallback, macros);
                 if (!stage.isBlank() && !assigned.add(stage))
                     throw new ConfigurationException("Duplicate stage " + stage + " in " + p.name);
             }
         }
+        if (!editing) return;
         var settings = Settings.of(project);
         settings.getState().pipelineDefinitions =
             new ArrayList<>(draft.values().stream().map(Settings.Pipeline::copy).toList());

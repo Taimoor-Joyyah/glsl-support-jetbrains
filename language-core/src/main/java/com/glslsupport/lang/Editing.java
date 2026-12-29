@@ -9,6 +9,8 @@ import java.util.zip.CRC32;
 public final class Editing {
     private static final Set<String> ASSIGNMENTS =
         Set.of("=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|=");
+    private static final Set<String> EXITS = Set.of("return", "break", "continue", "discard",
+        "terminateInvocation", "terminateRayEXT", "ignoreIntersectionEXT");
     private static final java.util.regex.Pattern MACRO_DIRECTIVE =
         java.util.regex.Pattern.compile("#\\s*(define|undef)\\s+([A-Za-z_]\\w*)");
     private Editing() {}
@@ -30,23 +32,28 @@ public final class Editing {
         return name != null && name.matches("[A-Za-z_][A-Za-z0-9_]*") && !name.startsWith("gl_")
             && !name.contains("__") && !Catalog.has(name, "keywords") && !Catalog.has(name, "types");
     }
+    private static void requireBinding(Workspace w, String file, int at) {
+        if (!w.certain(file, at) || !w.active(file, at))
+            throw new IllegalArgumentException("Uncertain or inactive reference in " + file + " at offset " + at);
+    }
     public static List<Change> rename(Workspace w, Workspace.Location target, String name) {
         if (!identifier(name))
             throw new IllegalArgumentException("Choose an available GLSL identifier");
-        if (target.symbol().kind() == MACRO)
+        requireBinding(w, target.file(), target.symbol().at());
+        if (target.symbol().kind() == MACRO || w.mayExpand(target.symbol().name()) || w.mayExpand(name))
             throw new IllegalArgumentException("Macro expansion requires a manual rename");
         var refs = w.usages(target);
         if (refs.isEmpty())
             throw new IllegalArgumentException("No writable declaration");
         var result = new ArrayList<Change>();
         for (var ref : refs) {
-            var f = w.files.get(ref.file());
+            requireBinding(w, ref.file(), ref.start());
             for (var hit : w.resolve(ref.file(), ref.start()))
                 if (!w.equivalent(target, hit))
                     throw new IllegalArgumentException("Ambiguous reference");
             for (String file : w.visible(ref.file()))
                 for (var s : w.files.get(file).symbols) {
-                    if (!s.name().equals(name))
+                    if (!s.name().equals(name) || !w.active(file, s.at()))
                         continue;
                     if (target.symbol().kind() == FIELD && s.kind() == FIELD
                         && !s.owner().equals(target.symbol().owner()))
@@ -59,15 +66,6 @@ public final class Editing {
                 }
             result.add(new Change(ref.file(), ref.start(), ref.end(), name));
         }
-        for (var entry : w.files.entrySet()) {
-            if (!w.visible(entry.getKey()).contains(target.file()))
-                continue;
-            for (var t : entry.getValue().code)
-                if (t.kind() == Lexer.Kind.DIRECTIVE && t.text().matches("(?s)#\\s*define\\b.*")
-                    && (t.text().contains("##")
-                        || t.text().matches("(?s).*\\b" + target.symbol().name() + "\\b.*")))
-                    throw new IllegalArgumentException("A macro may generate or reference this identifier");
-        }
         return List.copyOf(result);
     }
     public static List<Change> inline(Workspace w, Workspace.Location target) {
@@ -75,80 +73,198 @@ public final class Editing {
         var f = w.files.get(target.file());
         if (s.kind() != LOCAL)
             throw new IllegalArgumentException("Select a local variable");
+        requireBinding(w, target.file(), s.at());
+        if (w.mayExpand(s.name()))
+            throw new IllegalArgumentException("A macro may generate or reference this local");
         int at = f.indexAt(s.at());
         if (!f.word(at + 1).equals("="))
             throw new IllegalArgumentException("A single initializer is required");
         if (!Catalog.has(s.type(), "types")
             || f.symbols.stream().anyMatch(
-                other -> other != s && other.start() == s.start() && other.end() == s.end()))
+                other -> !other.equals(s) && other.start() == s.start() && other.end() == s.end()))
             throw new IllegalArgumentException("Select a single built-in typed declaration");
         int end = f.indexAt(s.end() - 1);
-        if (!f.word(end).equals(";"))
+        if (!f.word(end).equals(";") || end <= at + 2)
             throw new IllegalArgumentException("Complete the declaration");
+        var expression = new ShaderExpression(w, target.file());
+        var inputs = new HashSet<String>();
+        int first = f.indexAt(s.start());
+        if (!Set.of("{", ";", "}").contains(f.word(first - 1))
+            && (first == 0 || f.code.get(first - 1).kind() != Lexer.Kind.DIRECTIVE))
+            throw new IllegalArgumentException("Select a complete standalone declaration");
         for (int i = at + 2; i < end; i++) {
             String token = f.word(i);
-            if (f.ident(i) && !Catalog.has(token, "types") && !Set.of("true", "false").contains(token))
-                throw new IllegalArgumentException("The initializer depends on mutable state or a function call");
-            if (Set.of("=", "++", "--", ",").contains(token)
+            if (f.code.get(i).kind() == Lexer.Kind.DIRECTIVE || !w.active(target.file(), f.code.get(i).start())
+                || Set.of("(", ")", "[", "]").contains(token) && (f.match[i] <= at + 1 || f.match[i] >= end))
+                throw new IllegalArgumentException("Complete the initializer first");
+            if (f.ident(i) && !Set.of("true", "false").contains(token)) {
+                if (w.mayExpand(token))
+                    throw new IllegalArgumentException("A macro may change the initializer");
+                if (f.word(i + 1).equals("(")) {
+                    if (!expression.pureCall(i))
+                        throw new IllegalArgumentException("The initializer contains a call with unknown effects");
+                } else if (!f.word(i - 1).equals(".")) {
+                    var hits = w.resolve(target.file(), f.code.get(i).start());
+                    if (hits.size() != 1 || hits.getFirst().equals(target))
+                        throw new IllegalArgumentException("Cannot prove a stable value for " + token);
+                    var hit = hits.getFirst();
+                    var input = hit.symbol();
+                    if (!input.local()) {
+                        var decl = w.files.get(hit.file());
+                        var prefix = decl.source.substring(input.start(), input.at());
+                        if (input.kind() != GLOBAL || !prefix.matches("(?s).*\\b(const|uniform|in|attribute)\\b.*"))
+                            throw new IllegalArgumentException("The initializer reads mutable state");
+                    }
+                    inputs.add(token);
+                }
+            }
+            if ((ASSIGNMENTS.contains(token) || Set.of("++", "--", ",").contains(token))
                 && !(token.equals(",")
                     && f.source.substring(f.code.get(at + 2).start(), f.code.get(i).start()).contains("(")))
-                throw new IllegalArgumentException("The initializer must be a single constant expression");
+                throw new IllegalArgumentException("The initializer must be a single read-only expression");
+        }
+        if (expression.type(at + 2, end - 1).isEmpty())
+            throw new IllegalArgumentException("Select a complete initializer of known type");
+        // Moving a read past a mutation, a possible out argument or a shadowing
+        // declaration can change its value. Include loop back-edges in the check.
+        for (int i = end + 1; !inputs.isEmpty() && i < f.code.size() && f.code.get(i).start() < s.scopeEnd(); i++) {
+            if (!inputs.contains(f.word(i)) || f.word(i - 1).equals(".")
+                || !w.active(target.file(), f.code.get(i).start())) continue;
+            if (f.declaration(f.code.get(i).start()) != null || writableUse(f, i) || expression.writableArgument(i))
+                throw new IllegalArgumentException("The input " + f.word(i) + " may change or be hidden");
         }
         String expr = f.source.substring(f.code.get(at + 2).start(), f.code.get(end - 1).end());
         var result = new ArrayList<Change>();
         for (var u : w.usages(target)) {
             if (u.start() == s.at())
                 continue;
+            requireBinding(w, u.file(), u.start());
+            if (!u.file().equals(target.file()) || w.resolve(u.file(), u.start()).size() != 1)
+                throw new IllegalArgumentException("Ambiguous reference to the local variable");
             int i = f.indexAt(u.start());
-            if (ASSIGNMENTS.contains(f.word(i + 1)) || Set.of("++", "--", ".", "[").contains(f.word(i + 1))
-                || Set.of("++", "--").contains(f.word(i - 1)))
+            if (writableUse(f, i))
                 throw new IllegalArgumentException("The variable is modified or used as a writable value");
-            for (int j = i - 1; j >= 0 && !Set.of(";", "{", "}").contains(f.word(j)); j--)
-                if (f.word(j).equals("(") && f.match[j] >= i && f.ident(j - 1)
-                    && !Catalog.has(f.word(j - 1), "types"))
-                    throw new IllegalArgumentException("An argument may be passed as out or inout");
+            if (expression.writableArgument(i))
+                throw new IllegalArgumentException("An argument may be passed as out or inout");
             result.add(new Change(target.file(), u.start(), u.end(), s.type() + "(" + expr + ")"));
         }
         result.add(new Change(target.file(), s.start(), s.end(), ""));
         return result;
     }
+    private static boolean writableUse(Syntax f, int i) {
+        int left = i - 1, right = i + 1;
+        while (true) {
+            if (f.word(right).equals(".") && f.ident(right + 1)) right += 2;
+            else if (f.word(right).equals("[") && f.match[right] > right) right = f.match[right] + 1;
+            else if (left >= 0 && f.word(left).equals("(") && f.match[left] == right && !f.ident(left - 1)) {
+                left--;
+                right++;
+            } else break;
+        }
+        return ASSIGNMENTS.contains(f.word(right)) || Set.of("++", "--", ".", "[").contains(f.word(right))
+            || Set.of("++", "--").contains(f.word(left));
+    }
     public static List<Change> extract(Workspace w, String file, int start, int end, String name) {
-        if (!identifier(name) || w.completions(file, start, false).contains(name))
-            throw new IllegalArgumentException("Choose a fresh function name");
         var f = w.files.get(file);
+        if (f == null || start < 0 || start >= end || end > f.source.length())
+            throw new IllegalArgumentException("Select an expression or complete statements");
+        String selection = f.source.substring(start, end);
+        if (selection.isBlank()) throw new IllegalArgumentException("Select an expression or complete statements");
+        if (!selection.equals(selection.strip()))
+            return extract(w, file, start + selection.length() - selection.stripLeading().length(),
+                start + selection.stripTrailing().length(), name);
+        requireBinding(w, file, start);
+        if (!identifier(name) || w.mayExpand(name) || Catalog.has(name, "functions")
+            || w.visible(file).stream().anyMatch(path -> w.files.get(path).named(name).stream()
+                    .anyMatch(decl -> w.active(path, decl.at()))))
+            throw new IllegalArgumentException("Choose a fresh function name");
         var fn = f.symbols.stream()
-                     .filter(s -> s.kind() == FUNCTION && s.start() < start && s.end() > end)
+                     .filter(s -> s.kind() == FUNCTION && s.start() < start && s.end() > end && w.active(file, s.at()))
                      .findFirst()
                      .orElseThrow(() -> new IllegalArgumentException("Select code inside a function"));
-        String selected = f.source.substring(start, end).strip();
-        if (selected.isEmpty())
-            throw new IllegalArgumentException("Select an expression or complete statements");
+        boolean statements = selection.endsWith(";");
+        var internal = new LinkedHashSet<Syntax.Symbol>();
         var vars = new LinkedHashMap<String, Syntax.Symbol>();
         var writes = new HashSet<String>();
         int first = f.indexAt(start), last = f.indexAt(end - 1);
-        if (first >= f.code.size() || last >= f.code.size() || f.code.get(first).start() < start
-            || f.code.get(last).end() > end)
+        if (first >= f.code.size() || last >= f.code.size() || f.code.get(first).start() != start
+            || f.code.get(last).end() != end || f.word(first - 1).equals("."))
             throw new IllegalArgumentException("Select complete tokens");
+        int signature = f.indexAt(fn.at()) + 1;
+        if (f.match[signature] < 0 || first <= f.match[signature] + 1
+            || !f.word(f.match[signature] + 1).equals("{"))
+            throw new IllegalArgumentException("Select code in a function body");
+        // For a whole return or local declaration leave the binding/control flow
+        // where it is, and replace only the returned value or initializer.
+        if (f.word(last).equals(";")) {
+            int rhs = -1;
+            if (f.word(first).equals("return")) rhs = first + 1;
+            for (var local : f.symbols)
+                if (local.kind() == LOCAL && local.start() == start && local.end() == end
+                    && f.word(f.indexAt(local.at()) + 1).equals("=")) {
+                    if (rhs >= 0) throw new IllegalArgumentException("Select a single initializer");
+                    rhs = f.indexAt(local.at()) + 2;
+                }
+            if (rhs >= 0 && rhs < last)
+                return extract(w, file, f.code.get(rhs).start(), f.code.get(last - 1).end(), name);
+        }
+        if (!statements && f.word(first - 1).equals("(") && f.ident(first - 2)
+            && f.match[first - 1] <= last)
+            throw new IllegalArgumentException("Select the complete function call");
+        if (!statements && f.word(first).equals("(") && f.ident(first - 1)
+            && !Set.of("return", "if", "switch", "while").contains(f.word(first - 1)))
+            throw new IllegalArgumentException("Select the complete function call");
+        if (!statements && f.word(last + 1).equals("("))
+            throw new IllegalArgumentException("Select the complete function call");
+        var expression = new ShaderExpression(w, file);
         for (int i = first; i <= last; i++) {
             String t = f.word(i);
+            requireBinding(w, file, f.code.get(i).start());
+            if (Set.of("(", ")", "[", "]").contains(t) && (f.match[i] < first || f.match[i] > last))
+                throw new IllegalArgumentException("Select complete expressions");
+            if (ASSIGNMENTS.contains(t) && !f.ident(i - 1))
+                throw new IllegalArgumentException("An indirect write needs an explicit parameter");
             if (Set.of("return", "break", "continue", "discard", "if", "else", "for", "while", "do", "switch", "{",
-                       "}", "++", "--")
+                       "}", "++", "--", "case", "default", "terminateInvocation", "terminateRayEXT", "ignoreIntersectionEXT")
                     .contains(t)
                 || f.code.get(i).kind() == Lexer.Kind.DIRECTIVE)
                 throw new IllegalArgumentException("The selection changes control flow or evaluation");
-            if (f.ident(i) && f.word(i + 1).equals("(") && !Catalog.has(t, "types"))
-                throw new IllegalArgumentException("A call may write through an argument");
+            if (f.ident(i) && f.word(i + 1).equals("(")) {
+                if (!expression.pureCall(i) || w.mayExpand(t))
+                    throw new IllegalArgumentException("A call may write through an argument");
+                continue;
+            }
             if (!f.ident(i))
                 continue;
+            if (w.mayExpand(t))
+                throw new IllegalArgumentException("A macro may change the meaning of " + t);
             var hits = w.resolve(file, f.code.get(i).start());
-            if (hits.isEmpty())
+            if (hits.isEmpty()) {
+                if (!Catalog.has(t, "types") && !Catalog.has(t, "variables") && !Set.of("true", "false").contains(t)
+                    && !(f.word(i - 1).equals(".") && Workspace.validSwizzle(w.typeAt(file, i - 2, 0), t)))
+                    throw new IllegalArgumentException("Unresolved reference to " + t);
                 continue;
+            }
+            if (hits.size() > 1)
+                throw new IllegalArgumentException("Ambiguous reference to " + t);
             var s = hits.get(0).symbol();
             if (!s.local())
                 continue;
-            if (s.at() >= start && s.at() < end)
-                throw new IllegalArgumentException("Move local declarations outside the selection");
-            vars.putIfAbsent(s.name(), s);
+            if (s.at() >= start && s.at() < end) {
+                if (!statements || s.start() < start || s.end() > end || !Catalog.has(s.type(), "types"))
+                    throw new IllegalArgumentException("Select the complete local declaration");
+                internal.add(s);
+                continue;
+            }
+            int decl = f.indexAt(s.at());
+            if (f.word(decl + 1).equals("[") || f.word(decl - 1).equals("]"))
+                throw new IllegalArgumentException("Array parameters require an explicit signature");
+            if (f.named(s.type()).stream().anyMatch(type -> type.kind() == TYPE && type.at() > fn.start()
+                    && type.at() < fn.end() && w.active(file, type.at())))
+                throw new IllegalArgumentException("The local type is not visible to the extracted function");
+            var previous = vars.putIfAbsent(s.name(), s);
+            if (previous != null && !previous.equals(s))
+                throw new IllegalArgumentException("The selection uses different declarations of " + t);
             int j = i + 1;
             while (f.word(j).equals(".") && f.ident(j + 1)) j += 2;
             if (f.word(j).equals("["))
@@ -156,23 +272,37 @@ public final class Editing {
             if (ASSIGNMENTS.contains(f.word(j)))
                 writes.add(s.name());
         }
-        boolean statements = selected.endsWith(";");
-        String type = statements ? "void" : w.typeAt(file, last, 0);
-        if (!statements
-            && (type.isEmpty() || !writes.isEmpty()
-                || first != last
-                    && !(f.ident(first) && Catalog.has(f.word(first), "types") && f.word(first + 1).equals("(")
-                        && f.match[first + 1] == last)))
-            throw new IllegalArgumentException("Select a typed value, constructor, or complete statements");
+        Syntax.Symbol output = null;
+        for (var local : internal) {
+            if (vars.containsKey(local.name()))
+                throw new IllegalArgumentException("A parameter would hide a selected local");
+            var target = new Workspace.Location(file, local);
+            if (w.usages(target).stream().noneMatch(use -> use.start() >= end)) continue;
+            if (output != null || !f.word(f.indexAt(local.at()) + 1).equals("=")
+                || !f.word(f.indexAt(local.start())).equals(local.type()))
+                throw new IllegalArgumentException("Select at most one initialized local needed after the selection");
+            output = local;
+        }
+        if (!statements) {
+            if (writableUse(f, last) || Set.of("++", "--").contains(f.word(first - 1)))
+                throw new IllegalArgumentException("The selection may be a writable value");
+            if (expression.writableArgument(first))
+                throw new IllegalArgumentException("An argument may be passed as out or inout");
+        }
+        String type = output != null ? output.type() : statements ? "void" : expression.type(first, last);
+        if (!statements && (type.isEmpty() || !writes.isEmpty()))
+            throw new IllegalArgumentException("Select an expression of known type or complete statements");
         if (statements && (first == 0 || !Set.of("{", "}", ";").contains(f.word(first - 1))))
             throw new IllegalArgumentException("Select a whole statement");
         var params = vars.values()
                          .stream()
                          .map(s -> (writes.contains(s.name()) ? "inout " : "in ") + s.type() + " " + s.name())
                          .toList();
-        String definition = type + " " + name + "(" + String.join(", ", params) + ") {\n    "
-            + (statements ? selected : "return " + selected + ";") + "\n}\n\n";
+        String body = statements ? selection : "return " + selection + ";";
+        if (output != null) body += "\n    return " + output.name() + ";";
+        String definition = type + " " + name + "(" + String.join(", ", params) + ") {\n    " + body + "\n}\n\n";
         String call = name + "(" + String.join(", ", vars.keySet()) + ")" + (statements ? ";" : "");
+        if (output != null) call = type + " " + output.name() + " = " + call;
         return List.of(new Change(file, start, end, call), new Change(file, fn.start(), fn.start(), definition));
     }
     public static List<Finding> inspect(Workspace w, String file) {
@@ -183,8 +313,11 @@ public final class Editing {
         for (var s : f.symbols)
             if (s.kind() == LOCAL) localNames.add(s.name());
         var used = new HashSet<Integer>();
+        boolean controlFlow = false;
         for (int i = 0; i < f.code.size(); i++) {
             var t = f.code.get(i);
+            if (!controlFlow && t.kind() == Lexer.Kind.WORD)
+                controlFlow = t.text().equals("if") || t.text().equals("while") || EXITS.contains(t.text());
             if (t.kind() == Lexer.Kind.DIRECTIVE && w.active(file, t.start())) {
                 var m = MACRO_DIRECTIVE.matcher(t.text());
                 if (!m.lookingAt())
@@ -195,24 +328,27 @@ public final class Editing {
                     found.add(new Finding(t.start() + m.start(2), t.start() + m.end(2),
                         "Duplicate macro definition '" + m.group(2) + "'"));
             } else if (f.ident(i) && localNames.contains(t.text()) && f.declaration(t.start()) == null
-                       && !f.word(i - 1).equals(".") && w.active(file, t.start())) {
+                       && !f.word(i - 1).equals(".")) {
                 for (var hit : w.resolve(file, t.start()))
                     if (hit.symbol().kind() == LOCAL) used.add(hit.symbol().at());
             }
         }
         for (var s : f.symbols) {
-            if (s.kind() != LOCAL || !w.active(file, s.at()))
+            if (s.kind() != LOCAL || !w.active(file, s.at()) || !w.certain(file, s.at()))
                 continue;
-            if (!used.contains(s.at()))
+            if (!used.contains(s.at()) && !w.mayExpand(s.name()))
                 found.add(new Finding(s.at(), s.at() + s.name().length(), "Unused local '" + s.name() + "'"));
-            if (f.named(s.name()).stream().anyMatch(other -> other.at() < s.at()
+            var candidates = f.named(s.name());
+            if (candidates.size() > 1 && candidates.stream().anyMatch(other -> other.at() < s.at()
+                    && (other.local() || other.kind() == GLOBAL || other.kind() == FIELD && Workspace.exposedField(f, other))
                     && other.scopeStart() < s.scopeStart() && other.scopeEnd() > s.at() && w.active(file, other.at())))
                 found.add(
                     new Finding(s.at(), s.at() + s.name().length(), "Declaration shadows '" + s.name() + "'"));
         }
-        for (var span : unreachable(f, at -> w.active(file, at)))
-            if (w.active(file, span.start()))
-                found.add(new Finding(span.start(), span.end(), "Unreachable code"));
+        if (controlFlow)
+            for (var span : unreachable(f, at -> w.active(file, at)))
+                if (w.active(file, span.start()))
+                    found.add(new Finding(span.start(), span.end(), "Unreachable code"));
         return found;
     }
 
@@ -253,9 +389,7 @@ public final class Editing {
                     }
                 }
             }
-            if (!Set.of("return", "break", "continue", "discard", "terminateInvocation", "terminateRayEXT",
-                        "ignoreIntersectionEXT")
-                    .contains(word)
+            if (!EXITS.contains(word)
                 || !Set.of("{", "}", ";", ":").contains(f.word(code.get(i - 1))))
                 continue;
             int end = i + 1;

@@ -48,7 +48,7 @@ class EditorTest {
             }
             """;
         var w = new Workspace(Map.of("main.vert", new Syntax(source), "other.glslh",
-            new Syntax("void other(){float tint; tint = 0.;}")), List.of(), Map.of(), "main.vert");
+            new Syntax("void other(){float tint; tint = 0.;}")), List.of(), Map.of(), "main.vert", true);
         var findings = Editing.inspect(w, "main.vert");
         assertEquals(List.of("Unused local 'tint'", "Unused local 'value'", "Declaration shadows 'value'",
             "Unused local 'disabled'"), findings.stream().map(Editing.Finding::message).toList());
@@ -70,7 +70,7 @@ class EditorTest {
         var files = Map.of("main.vert", new Syntax(source), "types.glslh", new Syntax(header));
         int caret = source.lastIndexOf('.') + 1;
         for (int detail : List.of(0, 1)) {
-            var w = new Workspace(files, List.of(), Map.of("DETAIL", Integer.toString(detail)), "main.vert");
+            var w = new Workspace(files, List.of(), Map.of("DETAIL", Integer.toString(detail)), "main.vert", true);
             assertEquals(detail == 0 ? List.of("base") : List.of("base", "detail"),
                 w.completions("main.vert", caret, false));
         }
@@ -98,10 +98,10 @@ class EditorTest {
         var files = Map.of("main.vert", new Syntax(source),
             "defines.glslh", new Syntax("#define PICK(a,b) ((a) ? (a) : (b))\n"),
             "selected.glslh", new Syntax("float chosen;\n"));
-        var enabled = new Workspace(files, List.of(), Map.of("MODE","3"), "main.vert");
+        var enabled = new Workspace(files, List.of(), Map.of("MODE","3"), "main.vert", true);
         assertTrue(enabled.visible("main.vert").contains("selected.glslh"));
         assertFalse(enabled.active("main.vert", source.indexOf("inactive")));
-        var disabled = new Workspace(files, List.of(), Map.of("MODE","0"), "main.vert");
+        var disabled = new Workspace(files, List.of(), Map.of("MODE","0"), "main.vert", true);
         assertFalse(disabled.visible("main.vert").contains("selected.glslh"));
     }
     @Test
@@ -110,7 +110,7 @@ class EditorTest {
         String s = "#include \"inc.glslh\"\nvoid main(){int y=gain(1);}";
         var w = new Workspace(Map.of("main.vert", new Syntax(s), "inc.glslh", new Syntax(h), "other.frag",
                                   new Syntax("int gain(int x);")),
-            List.of(), Map.of());
+            List.of(), Map.of(), null, true);
         var hit = w.resolve("main.vert", s.indexOf("gain")).getFirst();
         assertEquals("int", hit.symbol().type());
         assertEquals("inc.glslh", hit.file());

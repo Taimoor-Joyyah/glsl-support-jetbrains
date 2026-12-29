@@ -120,7 +120,7 @@
   </template>
   <template name="inc" value="#include &quot;$PATH$&quot;" description="include directive" toReformat="true" toShortenFQNames="true">
     <variable name="PATH" expression="" defaultValue="&quot;common.glsl&quot;" alwaysStopAt="true" />
-    <context><option name="GLSL" value="true" /></context>
+    <context><option name="GLSL_INCLUDE" value="true" /></context>
   </template>
   <template name="def" value="#define $NAME$ $VALUE$" description="define macro" toReformat="true" toShortenFQNames="true">
     <variable name="NAME" expression="" defaultValue="&quot;NAME&quot;" alwaysStopAt="true" />

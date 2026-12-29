@@ -31,8 +31,10 @@ LICENSES = {
     "LicenseRef-FreeB.txt": ("https://registry.khronos.org/OpenGL-Refpages/LICENSES/LicenseRef-FreeB.txt", "bb8c9ab75a9d4f13b7f71717d938b842789a272df9d614bbf883c475cc3e3872"),
     "OPUBL-1.0.txt": ("https://raw.githubusercontent.com/spdx/license-list-data/main/text/OPUBL-1.0.txt", "82e4552fc0641224de50b710b8cfe78a6e75c9b31d72e494203e10f67e58bf61"),
 }
-MATHJAX = "https://registry.npmjs.org/mathjax/-/mathjax-2.7.9.tgz"
-MATHJAX_SHA256 = "7131e739848edc14aa661a5516995866b81a477fab8b039d7cc324930e71f786"
+MATHJAX = "https://registry.npmjs.org/mathjax/-/mathjax-4.1.3.tgz"
+MATHJAX_SHA256 = "b7109f516f3d842de62b95d653e35fa0976dc223706a2a77440e7f7723f0c54d"
+NEWCM = "https://registry.npmjs.org/@mathjax/mathjax-newcm-font/-/mathjax-newcm-font-4.1.3.tgz"
+NEWCM_SHA256 = "87d7b869c6a2a6169d9a53acc4eab6c846a9cbe11752738226461bb5070c8b88"
 SCRIPT = "mathjax/MathJax.js?config=TeX-AMS-MML_SVG"
 CSP = (b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
        b"script-src 'self' file: 'unsafe-inline' 'unsafe-eval'; style-src 'self' file: 'unsafe-inline'; "
@@ -60,22 +62,34 @@ def pinned(url, digest, name, cache_only):
     return cached
 
 
-def bundle_runtime(cache_only):
-    archive = pinned(MATHJAX, MATHJAX_SHA256, "mathjax-2.7.9.tgz", cache_only)
-    result = {}
-    with tarfile.open(archive) as package:
-        for entry in package:
-            path = PurePosixPath(entry.name)
-            if not entry.isfile() or path.parts[0] != "package" or ".." in path.parts:
-                continue
-            name = path.relative_to("package").as_posix()
-            if name == "LICENSE":
-                write_if_changed(ROOT / "licenses/mathjax.txt", package.extractfile(entry).read())
-            elif name == "MathJax.js" or name.startswith(("jax/", "extensions/", "config/", "localization/", "fonts/")):
+def bundle_math(cache_only):
+    # Preserve the edition's script URL. Our bootstrap selects local SVG fonts and TeX delimiters.
+    bootstrap = "mathjax/MathJax.js"
+    result = {bootstrap: sha256((PAGES / bootstrap).read_bytes()).hexdigest()}
+    for url, digest, prefix in [(MATHJAX, MATHJAX_SHA256, ""), (NEWCM, NEWCM_SHA256, "mathjax-newcm-font/")]:
+        archive = pinned(url, digest, url.rsplit("/", 1)[1], cache_only)
+        with tarfile.open(archive) as package:
+            for entry in package:
+                path = PurePosixPath(entry.name)
+                if not entry.isfile() or path.parts[0] != "package" or ".." in path.parts:
+                    continue
+                name = path.relative_to("package").as_posix()
+                if name == "LICENSE" and not prefix:
+                    write_if_changed(ROOT / "licenses/mathjax.txt", package.extractfile(entry).read())
+                if prefix:
+                    if name != "svg.js" and not name.startswith("svg/dynamic/"):
+                        continue
+                elif name not in {"startup.js", "core.js", "input/tex.js", "input/mml.js", "output/svg.js"} and not name.startswith(("input/tex/extensions/", "input/mml/entities")):
+                    continue
                 data = package.extractfile(entry).read()
-                filename = "mathjax/" + name
+                filename = "mathjax/" + prefix + name
                 write_if_changed(PAGES / filename, data)
                 result[filename] = sha256(data).hexdigest()
+    return result
+
+
+def bundle_runtime(cache_only):
+    result = bundle_math(cache_only)
     for name, (url, digest) in ASSETS.items():
         write_if_changed(PAGES / name, pinned(url, digest, Path(name).name, cache_only).read_bytes())
         result[name] = digest

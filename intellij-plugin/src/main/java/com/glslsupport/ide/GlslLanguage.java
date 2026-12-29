@@ -255,7 +255,8 @@ public final class GlslLanguage extends Language {
         public PsiReference getReference() {
             if (getNode().getElementType() == Elements.REF)
                 return new Ref(this, new TextRange(0, getTextLength()), false);
-            if (getNode().getElementType() == Elements.PREPROCESSOR) {
+            if (getNode().getElementType() == Elements.PREPROCESSOR
+                && Settings.of(getProject()).getState().includesEnabled) {
                 var model = ProjectAccess.model(getContainingFile());
                 for (var inc : model.includes)
                     if (getTextRange().contains(inc.start()))
@@ -285,7 +286,7 @@ public final class GlslLanguage extends Language {
                         if (psi != null)
                             targets.add(new PsiElementResolveResult(psi));
                     }
-            } else
+            } else if (graph.active(key, element.getTextOffset()))
                 for (var hit : graph.resolve(key, element.getTextOffset())) {
                     var named = ProjectAccess.named(file, hit);
                     if (named != null)

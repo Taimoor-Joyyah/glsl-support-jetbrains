@@ -15,6 +15,15 @@ function(trace_at before after)
 endfunction()
 trace_at([[#include "PpContext.h"]] [[#include "PpContext.h"
 #include "preprocessor_trace.h"]])
+# Check only directives reached by the preprocessor. Inactive branches and
+# comments stay quiet, and source extensions cannot override the project setting.
+trace_at([[        case PpAtomInclude:
+            if(!parseContext.isReadingHLSL()) {]] [[        case PpAtomInclude:
+            if (!glsl_support_trace::includesEnabled) {
+                parseContext.ppError(ppToken->loc, "GLSL #include support is disabled", "#include", "");
+                break;
+            }
+            if(!parseContext.isReadingHLSL()) {]])
 trace_at([[    // check for duplicate definition]] [[    GLSL_TRACE(defineLoc, "define", atomStrings.getString(defAtom), "");
     // check for duplicate definition]])
 trace_at([[    parseContext.reservedPpErrorCheck(ppToken->loc, ppToken->name, "#undef");]]

@@ -21,7 +21,7 @@ public final class PipelineDiagnostics {
     }
     private static void parse(String log, int stage, NativeCompiler.Request request, List<Workspace> graphs,
                               List<Issue> issues) {
-        String[] lines = log.split("\\R");
+        String[] lines = NativeCompiler.Result.diagnosticLines(log);
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
             if (!line.startsWith("ERROR:") && !line.startsWith("WARNING:")) continue;

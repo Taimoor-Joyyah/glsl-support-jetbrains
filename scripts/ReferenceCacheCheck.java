@@ -26,7 +26,7 @@ class ReferenceCacheCheck {
         if (single) {
             if (fetched.size() != 1 || Files.mismatch(offline.get("glPolygonOffsetClamp.xhtml"), pages.resolve("glPolygonOffsetClamp.xhtml")) != -1)
                 throw new AssertionError("Live Khronos reference mismatch");
-            offline.get("mathjax/extensions/MathML/content-mathml.js");
+            offline.get("mathjax/startup.js");
             System.out.println("Live Khronos XHTML verified and reopened with the network disconnected.");
         } else {
             if (fetched.size() != 499) throw new AssertionError("Expected 499 direct Khronos requests, saw " + fetched.size());

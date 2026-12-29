@@ -1,25 +1,29 @@
 <idea-plugin require-restart="true" url="https://github.com/Taimoor-Joyyah/glsl-support-jetbrains">
     <id>com.glslsupport.language</id>
     <name>GLSL Support (OpenGL/Vulkan)</name>
-    <version>1.3.1</version>
+    <version>1.4.0</version>
     <vendor email="mtaimoor0167@gmail.com" url="https://github.com/Taimoor-Joyyah">Taimoor Joyyah</vendor>
     <description><![CDATA[
-        <p>Edit and validate OpenGL and Vulkan shaders on Windows x64 with the bundled glslang compiler.</p>
+        <p>Edit and validate OpenGL and Vulkan shaders with the bundled glslang compiler.</p>
         <ul>
             <li>Navigate shader symbols and includes, find usages and rename across project files.</li>
             <li>Set GLSL code style, complete layout qualifiers and configure shader targets, variants and pipelines.</li>
             <li>Inspect block memory layouts, browse SPIR-V alongside the source and search the OpenGL reference. Visited pages are available offline.</li>
         </ul>
-        <p>Requires a Windows x64 IDE on IntelliJ Platform 2026.1 or later. All shader analysis runs locally.
+        <p>Requires IntelliJ Platform 2026.1 or later. Choose the package matching your IDE runtime.
+        Windows x64 is fully tested. Windows ARM64, Linux x64 and ARM64, and macOS Intel and Apple Silicon are experimental.
+        All shader analysis runs locally.
         AI-assisted tools were used during development.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>1.4.0</p>
         <ul>
-            <li>Unused-local inspections and struct field completion do less work in large shaders. Editing a header reuses the include graphs of unaffected stages.</li>
-            <li>Search pipeline names in settings and in the status-bar selector. Rerun validation directly from its results.</li>
-            <li>Reopen SPIR-V, Layout and Trace in their existing tabs. Layout follows the new caret location, and SPIR-V source navigation uses a background index.</li>
-            <li>Filter trace comparisons to changed entries and press Enter to open a directive in the editor.</li>
-            <li>Search OpenGL Docs with qualified names such as GL.glBindTexture and glad_glBindTexture. Retry a failed page directly.</li>
+            <li>Experimental native packages for Windows ARM64, Linux x64 and ARM64, and macOS Intel and Apple Silicon.</li>
+            <li>Preview refactorings across guarded headers and shared shader fragments. Inline and Extract Function handle more common expressions.</li>
+            <li>Hover over a macro to see its definition and expansion in the current shader context.</li>
+            <li>Includes are now off by default, including on upgrade. Enable GLSL #include support under Languages &amp; Frameworks → GLSL Support → Includes. Existing paths are preserved.</li>
+            <li>Compiler and editor use the same stage and profile for pipeline configurations. Follow diagnostics to the failing source and context.</li>
+            <li>Rename, Inline and Extract Function check affected variants and pipelines before applying changes.</li>
         </ul>
     ]]></change-notes>
     <idea-version since-build="261"/>
@@ -39,6 +43,8 @@
         <lang.findUsagesProvider language="GLSL" implementationClass="com.glslsupport.ide.Navigation$Usages"/>
         <gotoSymbolContributor implementation="com.glslsupport.ide.Navigation$Symbols"/>
         <renamePsiElementProcessor implementation="com.glslsupport.ide.ShaderRename"/>
+        <lang.refactoringSupport language="GLSL" implementationClass="com.glslsupport.ide.Actions$Refactorings"/>
+        <inlineActionHandler implementation="com.glslsupport.ide.Actions$InlineHandler"/>
         <projectService serviceImplementation="com.glslsupport.ide.Settings"/>
         <projectService serviceImplementation="com.glslsupport.ide.PipelineContexts"/>
         <statusBarWidgetFactory id="GlslPipelineContext" implementation="com.glslsupport.ide.ContextWidget"/>
@@ -73,6 +79,7 @@
         <internalFileTemplate name="GLSL Tess Evaluation Shader"/>
         <internalFileTemplate name="GLSL Vertex Shader"/>
         <liveTemplateContext contextId="GLSL" implementation="com.glslsupport.ide.EditorFeatures$Templates"/>
+        <liveTemplateContext contextId="GLSL_INCLUDE" implementation="com.glslsupport.ide.EditorFeatures$IncludeTemplates"/>
         <codeInsight.parameterInfo language="GLSL" implementationClass="com.glslsupport.ide.Calls$Parameters"/>
         <codeInsight.declarativeInlayProvider language="GLSL" implementationClass="com.glslsupport.ide.Calls$Hints"
             providerId="glsl.parameter.names" group="PARAMETERS_GROUP" isEnabledByDefault="true"

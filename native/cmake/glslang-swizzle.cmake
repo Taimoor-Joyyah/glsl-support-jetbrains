@@ -1,4 +1,4 @@
-# glslang 16.6.0 appends only recognized components to selector. Check every
+# glslang 16.7.0 appends only recognized components to selector. Check every
 # input position. The first unknown character is diagnosed before selector[i] is read.
 set(source "${SOURCE_DIR}/glslang/MachineIndependent/ParseContextBase.cpp")
 file(READ "${source}" contents)

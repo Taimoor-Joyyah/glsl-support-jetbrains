@@ -40,7 +40,10 @@ public final class IdeSmoke implements ApplicationStarter {
         return result.get();
     }
     static void await(BooleanSupplier condition, String description) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        await(condition, description, 30);
+    }
+    static void await(BooleanSupplier condition, String description, int seconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean())
                 return;
@@ -64,24 +67,40 @@ public final class IdeSmoke implements ApplicationStarter {
                 (uri, limit) -> Files.readAllBytes(fixtures.resolve(Path.of(uri.getPath()).getFileName())));
             for (var name : List.of("glGet", "glBindTexture", "glUniform", "glDrawArrays", "glPolygonOffsetClamp"))
                 cache.get(cache.filename(name));
-            Path root = Path.of(System.getProperty("glsl.test.project"));
+            Path root = Path.of(System.getenv("GLSL_TEST_PROJECT"));
             Project p = Objects.requireNonNull(ProjectUtil.openOrImport(root));
             var fs = LocalFileSystem.getInstance();
             var h = fs.refreshAndFindFileByNioFile(root.resolve("common.glslh"));
             var main = fs.refreshAndFindFileByNioFile(root.resolve("scene.vert"));
             awaitProjectConfiguration(p);
+            if (Boolean.getBoolean("glsl.test.shaderProject")) {
+                Files.writeString(result, RefactoringUpgrade.verifyShaderProject(p, root));
+                exitIde(0);
+                return;
+            }
+            String upgrade = System.getProperty("glsl.test.upgrade");
+            if (upgrade != null) {
+                IncludeUpgrade.restart(p, root, upgrade);
+                Files.writeString(result, "PASS " + upgrade + " settings and native compiler\n");
+                exitIde(0);
+                return;
+            }
+            IncludeUpgrade.verify(p, root);
             if (!isHeadless()) {
+                RefactoringWindow.verify(p, root);
                 ReferenceWindow.verify(p, root, true);
                 EditorUpgrade.liveSwizzle(p, root);
                 PipelineEditing.verify(p, root, true);
                 Files.writeString(result,
-                    "PASS OpenGL Docs tool window, manual search, rendered Chromium pages, pinned results and "
+                    "PASS Inline and Extract Method previews, macro documentation, OpenGL Docs tool window, "
+                        + "manual search, rendered Chromium pages, pinned results and "
                         + "editor tracking, live swizzle correction, visible pipeline selector, declarative argument hints, "
                         + "batch validation, trace comparison and byte-for-byte SPIR-V export\n");
-                exitGraphical(0);
+                exitIde(0);
                 return;
             }
-            var target = ReadAction.compute(() -> {
+            awaitProjectConfiguration(p);
+            var target = DumbService.getInstance(p).runReadActionInSmartMode((com.intellij.openapi.util.Computable<GlslLanguage.Named>) () -> {
                 var header = Objects.requireNonNull(PsiManager.getInstance(p).findFile(h));
                 var shader = Objects.requireNonNull(PsiManager.getInstance(p).findFile(main));
                 check(header instanceof GlslLanguage.File, "GLSL file type");
@@ -97,23 +116,25 @@ public final class IdeSmoke implements ApplicationStarter {
             });
             ApplicationManager.getApplication().invokeAndWait(
                 () -> new RenameProcessor(p, target, "gain", false, false).run());
-            ReadAction.run(() -> {
+            await(() -> ReadAction.compute(() -> {
                 var header = PsiManager.getInstance(p).findFile(h);
                 var shader = PsiManager.getInstance(p).findFile(main);
-                check(header.getText().contains("gain") && shader.getText().contains("gain"), "multi-file Rename");
-            });
+                return header.getText().contains("gain") && shader.getText().contains("gain");
+            }), "completion of multi-file Rename");
+            RefactoringUpgrade.verify(p, root);
             Features.verify(p, root);
             EditorUpgrade.verify(p, root);
             ReferenceWindow.verify(p, root, false);
             PipelineEditing.verify(p, root, false);
             Files.writeString(result,
-                "PASS file type, include navigation, symbol index, Find Usages, project Rename, native DLL, "
+                "PASS project isolation, include toggles, Auto stages, diagnostic actions, Day/Night refactoring, "
+                    + "preview invalidation, undo/redo, file type, include navigation, symbol index, Find Usages, project Rename, native DLL, "
                     + "SPIR-V, source map, block and struct layout, pipeline link, variants, gated search, "
                     + "folding, "
                     + "structure, documentation, colors, actions, settings, header template, IDE formatting, "
                     + "semantic palette, live swizzles, repeated color edits, cross-language references and "
                     + "pipeline XML, manual reference search, rendered Swing pages, pipeline contexts, clickable batch validation, trace comparison and export action\n");
-            System.exit(0);
+            exitIde(0);
         } catch (Throwable t) {
             try {
                 var text = new java.io.StringWriter();
@@ -121,12 +142,13 @@ public final class IdeSmoke implements ApplicationStarter {
                 Files.writeString(result, text.toString());
             } catch (Exception ignored) {
             }
-            if (isHeadless()) System.exit(1);
-            else exitGraphical(1);
+            exitIde(1);
         }
     }
-    private static void exitGraphical(int code) {
+    // System.exit can disconnect the VFS while an editor pass still holds PSI.
+    // Let the platform close projects and cancel the passes in both modes.
+    private static void exitIde(int code) {
         var app = ApplicationManager.getApplication();
-        app.invokeLater(() -> app.exit(true, true, false, code), ModalityState.any());
+        app.invokeLater(() -> app.exit(true, true, false, code), ModalityState.nonModal());
     }
 }

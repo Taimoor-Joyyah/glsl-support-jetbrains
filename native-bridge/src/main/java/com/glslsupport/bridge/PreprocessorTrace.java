@@ -23,31 +23,26 @@ public final class PreprocessorTrace {
         setting(rows, "Compiler", "Stage", config.stage().name());
         setting(rows, "Compiler", "Target", request.vulkan() == 0 ? "OpenGL" :
             "Vulkan 1." + (request.vulkan() - 10));
+        setting(rows, "Compiler", "#include support", request.includesEnabled() ? "Enabled" : "Disabled");
         for (var e : variant.entrySet()) setting(rows, "File variant", e.getKey(), e.getValue());
         for (var e : overrides.entrySet()) setting(rows, "Pipeline", e.getKey(), e.getValue());
-        values.putAll(config.editorDefines());
+        values.putAll(config.editorDefines(unit.text()));
         var files = new HashMap<>(request.headers());
         files.put(unit.path(), unit.text());
         var lines = new HashMap<String,String[]>();
-        String version = Integer.toString(config.version() == 0 ? 110 : config.version());
-        String profile = config.profile();
         String versionSource = "Variant version override";
         if (config.version() == 0) {
             versionSource = "Compiler default";
-            profile = "";
             for (var event : result.trace()) {
                 if (event.kind().equals("version")) {
-                    version = event.name();
-                    profile = event.value();
                     versionSource = event.file() + ":" + event.line();
                     break;
                 }
             }
         }
-        values.put("__VERSION__", version);
-        setting(rows, "Compiler", "__VERSION__", version + " · " + versionSource);
-        if (version.equals("100") || profile.equals("es")) values.put("GL_ES", "1");
-        for (String name : List.of("GL_ES", "VULKAN"))
+        setting(rows, "Compiler", "__VERSION__", values.get("__VERSION__") + " · " + versionSource);
+        // The full capability set is available on each branch. Keep the summary short.
+        for (String name : List.of("GL_core_profile", "GL_compatibility_profile", "GL_ES", "VULKAN"))
             if (values.containsKey(name)) setting(rows, "Compiler", name, values.get(name));
 
         var stack = new ArrayList<Call>();

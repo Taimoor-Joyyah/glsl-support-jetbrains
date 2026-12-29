@@ -30,8 +30,16 @@ final class ShaderChoices {
         return files.stream()
             .filter(f
                 -> !f.endsWith(".glslh")
-                    && ShaderConfig.Stage.fromPath(f).map(s -> required == null || s == required).orElse(true))
+                    && (required == null || ShaderConfig.Stage.fromPath(f).map(s -> s == required).orElse(true)
+                        || matchesVariant(f, required)))
             .toList();
+    }
+    private boolean matchesVariant(String path, ShaderConfig.Stage stage) {
+        var settings = Settings.of(project);
+        var data = settings.getState();
+        var file = data.files.get(path);
+        return file != null && file.variants.stream().anyMatch(v ->
+            settings.effective(path, v.id, data.fallback, data.stageMacros).stage() == stage);
     }
     VirtualFile resolve(String path) {
         if (path.isBlank())

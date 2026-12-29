@@ -2,6 +2,8 @@ package com.glslsupport.bridge;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.glslsupport.lang.ShaderConfig;
+import java.lang.reflect.InvocationTargetException;
+import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -11,11 +13,43 @@ class BridgeTest {
     static NativeCompiler.Result run(
         String path, String text, NativeCompiler.Operation op, Map<String, String> headers) {
         return NativeCompiler.compile(new NativeCompiler.Request(
-            0, op, List.of(new NativeCompiler.Unit(path, text, C)), headers, List.of()));
+            0, op, List.of(new NativeCompiler.Unit(path, text, C)), headers, List.of(), true));
     }
     @BeforeAll
     static void init() {
         NativeCompiler.load(Path.of(System.getProperty("glsl.native")));
+    }
+    @Test
+    void bundledCompilerUsesTheRuntimePlatform() {
+        for (String arch : List.of("amd64", "x86_64", "X64", "aarch64", "ARM64")) {
+            String cpu = arch.toLowerCase(Locale.ROOT).startsWith("a") && !arch.equals("amd64") ? "arm64" : "x64";
+            assertEquals("native/win-" + cpu + "/glsl_support.dll", NativeCompiler.bundledPath("Windows 11", arch));
+            assertEquals("native/linux-" + cpu + "/libglsl_support.so", NativeCompiler.bundledPath("Linux", arch));
+            for (String os : List.of("Mac OS X", "macOS", "Darwin"))
+                assertEquals("native/mac-" + cpu + "/libglsl_support.dylib", NativeCompiler.bundledPath(os, arch));
+        }
+        for (String arch : List.of("x86", "arm", "riscv64", "../x64"))
+            assertThrows(UnsatisfiedLinkError.class, () -> NativeCompiler.bundledPath("Linux", arch));
+        assertThrows(UnsatisfiedLinkError.class, () -> NativeCompiler.bundledPath("FreeBSD", "amd64"));
+    }
+    @Test
+    void missingAndOldCompilersFailBeforeSendingAnyRequest(@org.junit.jupiter.api.io.TempDir Path empty) throws Exception {
+        // A separate loader exercises startup without resetting the actual compiler used by this suite.
+        URL classes = NativeCompiler.class.getProtectionDomain().getCodeSource().getLocation();
+        try (var loader = new URLClassLoader(new URL[]{classes}, ClassLoader.getPlatformClassLoader())) {
+            var load = loader.loadClass(NativeCompiler.class.getName()).getMethod("load", Path.class);
+            var bundled = loader.loadClass(NativeCompiler.class.getName()).getMethod("loadBundled", Path.class);
+            var missing = assertThrows(InvocationTargetException.class,
+                () -> bundled.invoke(null, empty.resolve("glsl-support.jar")));
+            assertInstanceOf(UnsatisfiedLinkError.class, missing.getCause());
+            assertTrue(missing.getCause().getMessage().contains(System.getProperty("os.arch")));
+            assertTrue(missing.getCause().getMessage().contains(System.mapLibraryName("glsl_support")));
+            var oldDll = Path.of(System.getProperty("glsl.native")).resolveSibling(System.mapLibraryName("compiler_abi2_test"));
+            assertTrue(Files.isRegularFile(oldDll), oldDll.toString());
+            var old = assertThrows(InvocationTargetException.class, () -> load.invoke(null, oldDll));
+            var failure = assertInstanceOf(UnsatisfiedLinkError.class, old.getCause());
+            assertTrue(failure.getMessage().contains("ABI 2 (expected 3)"), failure.getMessage());
+        }
     }
     @Test
     void unsavedHeader() {

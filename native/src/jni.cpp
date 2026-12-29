@@ -66,6 +66,7 @@ jbyteArray run(JNIEnv *env, jbyteArray request) {
     glsl_request r{};
     r.vulkan = static_cast<int>(in.number());
     r.operation = static_cast<int>(in.number());
+    r.includes_enabled = static_cast<int>(in.number());
     r.unit_count = in.count(24);
     std::vector<glsl_unit> units(r.unit_count);
     std::vector<std::vector<glsl_define>> definitions(r.unit_count);

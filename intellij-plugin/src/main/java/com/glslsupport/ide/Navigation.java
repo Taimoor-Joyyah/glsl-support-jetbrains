@@ -69,14 +69,6 @@ public final class Navigation {
                 var v = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(local);
                 if (v == null)
                     return;
-                if (variant != null) {
-                    var s = Settings.of(project);
-                    var f = s.getState().files.get(file);
-                    if (f != null) {
-                        f.active = variant;
-                        s.changed();
-                    }
-                }
                 new com.intellij.openapi.fileEditor.OpenFileDescriptor(project, v).navigate(focus);
             }
         }

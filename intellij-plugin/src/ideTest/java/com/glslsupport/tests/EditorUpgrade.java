@@ -238,7 +238,7 @@ final class EditorUpgrade {
         var d = XmlSerializer.deserialize(component, Settings.Data.class);
         var serialized = XmlSerializer.serialize(d);
         var round = XmlSerializer.deserialize(serialized, Settings.Data.class);
-        check(round.target == 0 && round.includes.size() == 2 && round.targets.get("shaders/vulkan") == 13
+        check(round.target == 0 && round.includesEnabled && round.includes.size() == 2 && round.targets.get("shaders/vulkan") == 13
                 && round.files.get("tools.vert").variants.getFirst().macros.get("DAYLIGHT").equals("1")
                 && round.pipelineDefinitions.size() == 2
                 && round.pipelineDefinitions.getFirst().definitions.get("LIGHT_COUNT").equals("4")

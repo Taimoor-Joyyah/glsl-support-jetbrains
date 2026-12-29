@@ -16,7 +16,27 @@ public final class Diagnostics
     extends ExternalAnnotator<Diagnostics.Input, Diagnostics.Report> implements DumbAware {
     private static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile("'([^']+)'");
     static final Key<Long> SAVED = Key.create("glslsupport.savedVariants");
-    record Job(String variant, NativeCompiler.Request request) {}
+    record Job(Origin origin, Workspace graph, NativeCompiler.Request request) {
+        Job(PipelineContexts.Context c) {
+            this(Origin.of(c), c.graph(), c.request(NativeCompiler.Operation.CHECK));
+        }
+    }
+    public record Origin(String root, String pipeline, String assigned, String variantId, String variantName,
+                         ShaderConfig.Stage stage) {
+        static Origin of(PipelineContexts.Context c) {
+            return new Origin(ProjectAccess.key(c.root()), c.pipeline(), c.assignedStage(), c.variantId(),
+                c.variantName(), c.config().stage());
+        }
+        String label() {
+            return (pipeline == null ? "File" : pipeline) + " · " + stage + " · " + variantName
+                + " · " + root.substring(root.lastIndexOf('/') + 1);
+        }
+    }
+    public record Site(String file, int start, int end, int line) {
+        public String toString() { return file + ":" + line; }
+    }
+    public record Source(Origin origin, Site failure, List<Site> chain) {}
+    private record KeyedIssue(HighlightSeverity severity, int start, int end, String message, Site failure) {}
     public record Revision(long document, long psi, long settings, long choices, long structure) {
         static Revision of(PsiFile file) {
             var project = file.getProject();
@@ -28,8 +48,12 @@ public final class Diagnostics
         }
     }
     public record Input(Project project, String main, Syntax file, List<Job> jobs, Revision stamp) {}
-    public record Report(Revision stamp, List<Issue> issues) {}
-    public record Issue(HighlightSeverity severity, int start, int end, String message) {}
+    public record Report(Revision stamp, List<Issue> issues) {
+        public List<com.intellij.codeInsight.intention.IntentionAction> actions(Issue issue) {
+            return DiagnosticActions.actions(issue, stamp);
+        }
+    }
+    public record Issue(HighlightSeverity severity, int start, int end, String message, List<Source> sources) {}
     @Override
     public Input collectInformation(@NotNull PsiFile file, @NotNull Editor editor, boolean hasErrors) {
         return collectInformation(file);
@@ -54,18 +78,17 @@ public final class Diagnostics
             ? List.of(context.root()) : compiler.owners(file);
         if (roots.isEmpty()) roots = List.of(file);
         if (context.pipeline() != null)
-            jobs.add(new Job(context.label(), context.request(NativeCompiler.Operation.CHECK)));
+            jobs.add(new Job(context));
         for (var root : roots) {
-            if (saved)
-                for (var v : settings.variants(root))
-                    jobs.add(new Job(v.name, CompilerSupport.request(root, v.id, NativeCompiler.Operation.CHECK)));
-            else if (context.pipeline() == null)
-                jobs.add(new Job(root == file ? "" : root.getName(),
-                    contexts.standalone(root).request(NativeCompiler.Operation.CHECK)));
+            if (saved) {
+                for (var v : settings.variants(root)) jobs.add(new Job(contexts.build(root, null, "", v.id)));
+            } else if (context.pipeline() == null) {
+                jobs.add(new Job(context.root() == root ? context : contexts.standalone(root)));
+            }
         }
         var watched = new HashSet<String>();
         for (var job : jobs) {
-            watched.addAll(job.request.headers().keySet());
+            watched.addAll(job.graph.inputPaths());
             job.request.units().forEach(unit -> watched.add(unit.path()));
         }
         watched.remove(ProjectAccess.key(file));
@@ -76,7 +99,7 @@ public final class Diagnostics
     public Report doAnnotate(Input input) {
         if (input == null)
             return null;
-        var merged = new LinkedHashMap<Issue, Set<String>>();
+        var merged = new LinkedHashMap<KeyedIssue, Set<Source>>();
         for (var job : input.jobs) {
             com.intellij.openapi.progress.ProgressManager.checkCanceled();
             NativeCompiler.Result result;
@@ -85,19 +108,34 @@ public final class Diagnostics
             } catch (LinkageError | IllegalStateException e) {
                 return new Report(input.stamp,
                     List.of(new Issue(HighlightSeverity.WARNING, 0, Math.min(1, input.file.source.length()),
-                        "GLSL compiler unavailable: " + e.getMessage())));
+                        "GLSL compiler unavailable: " + e.getMessage(), List.of())));
             }
             String root = job.request.units().getFirst().path();
-            for (var d : result.diagnostics(root)) {
+            var diagnostics = result.diagnostics(root);
+            boolean disabledInclude = !job.request.includesEnabled() && diagnostics.stream()
+                .anyMatch(d -> d.message().contains(DiagnosticActions.DISABLED));
+            for (var d : diagnostics) {
                 boolean local = d.file().equals(input.main);
                 if (!local && !root.equals(input.main))
                     continue;
+                var chain = chain(job.graph, root, d.file());
+                var model = job.graph.files.get(d.file());
+                int offset = model == null ? 0 : NativeCompiler.offset(model.source, d.line(), d.column());
                 int a = 0, b = 0;
                 if (local) {
                     a = NativeCompiler.offset(input.file.source, d.line(), d.column());
                     b = input.file.source.indexOf('\n', a);
                     if (b < 0)
                         b = input.file.source.length();
+                    if (disabledInclude && d.message().contains(DiagnosticActions.DISABLED)) {
+                        int lineStart = NativeCompiler.offset(input.file.source, d.line(), 0);
+                        for (var inc : input.file.includes)
+                            if (inc.start() >= lineStart && inc.start() < b) {
+                                a = inc.start();
+                                b = inc.end();
+                                break;
+                            }
+                    }
                     var quoted = QUOTED.matcher(d.message());
                     if (quoted.find()) {
                         String word = quoted.group(1);
@@ -131,68 +169,71 @@ public final class Diagnostics
                             }
                         }
                     }
-                } else {
-                    var inc = owningInclude(input.file, input.main, d.file(), job.request, new HashSet<>());
-                    if (inc != null) {
-                        a = inc.start();
-                        b = inc.end();
-                    }
+                } else if (!chain.isEmpty()) {
+                    var inc = chain.getFirst();
+                    a = inc.start();
+                    b = inc.end();
                 }
                 var msg = local ? d.message() : d.file() + ":" + d.line() + " — " + d.message();
-                var issue =
-                    new Issue(d.severity().equals("WARNING") ? HighlightSeverity.WARNING : HighlightSeverity.ERROR,
-                        a, b, msg);
-                merged.computeIfAbsent(issue, k -> new LinkedHashSet<>()).add(job.variant);
+                var failure = new Site(d.file(), local ? a : offset, local ? b : offset, d.line());
+                var issue = new KeyedIssue(d.severity().equals("WARNING") ? HighlightSeverity.WARNING :
+                    HighlightSeverity.ERROR, a, b, msg, failure);
+                if (model != null)
+                    merged.computeIfAbsent(issue, k -> new LinkedHashSet<>()).add(new Source(job.origin, failure, chain));
+                else
+                    merged.computeIfAbsent(issue, k -> new LinkedHashSet<>());
             }
         }
         var issues = new ArrayList<Issue>();
-        merged.forEach((i, variants)
-                           -> issues.add(new Issue(i.severity, i.start, i.end,
-                               i.message
-                                   + (variants.size() == 1 && variants.contains("")
-                                           ? ""
-                                           : " [" + String.join(", ", variants) + "]"))));
+        merged.forEach((i, sources) -> {
+            var labels = sources.stream().map(s -> s.origin.label()).distinct().toList();
+            String suffix = labels.isEmpty() ? "" : " [" + String.join(", ", labels) + "]";
+            issues.add(new Issue(i.severity, i.start, i.end, i.message + suffix, List.copyOf(sources)));
+        });
         return new Report(input.stamp, issues);
     }
-    private static Syntax.Include owningInclude(
-        Syntax file, String path, String wanted, NativeCompiler.Request request, Set<String> seen) {
-        if (!seen.add(path))
-            return null;
-        for (var inc : file.includes) {
-            var roots = new ArrayList<>(request.includeRoots());
-            var parent = java.nio.file.Path.of(path).getParent();
-            if (!inc.system() && parent != null)
-                roots.addFirst(parent.toString());
-            for (String dir : roots) {
-                String next = Workspace.resolvePath(dir, inc.path());
-                if (next == null)
-                    continue;
-                if (next.equals(wanted))
-                    return inc;
-                String contents = request.headers().get(next);
-                if (contents != null) {
-                    if (owningInclude(new Syntax(contents), next, wanted, request, seen) != null)
-                        return inc;
-                    break;
-                }
-            }
+    static List<Site> chain(Workspace graph, String root, String wanted) {
+        if (!graph.includesEnabled() || wanted.equals(root) || !graph.files.containsKey(wanted)) return List.of();
+        var sites = new ArrayList<Site>();
+        return findPath(graph, root, wanted, sites, new HashSet<>()) ? List.copyOf(sites) : List.of();
+    }
+    private static boolean findPath(Workspace graph, String path, String wanted, List<Site> sites, Set<String> seen) {
+        if (sites.size() >= 64 || !seen.add(path)) return false;
+        var syntax = graph.files.get(path);
+        for (var inc : syntax.includes) {
+            String next = graph.include(path, inc);
+            if (next == null) continue;
+            int line = 1;
+            for (int i = 0; i < inc.start(); i++) if (syntax.source.charAt(i) == '\n') line++;
+            sites.add(new Site(path, inc.start(), inc.end(), line));
+            if (next.equals(wanted) || findPath(graph, next, wanted, sites, seen)) return true;
+            sites.removeLast();
         }
-        return null;
+        return false;
     }
     @Override
     public void apply(@NotNull PsiFile file, Report report, @NotNull AnnotationHolder holder) {
-        if (report != null && report.stamp.equals(Revision.of(file))
-            && PsiDocumentManager.getInstance(file.getProject()).isCommitted(file.getViewProvider().getDocument()))
-            for (var i : report.issues) {
-                int len = file.getTextLength();
-                int a = Math.min(i.start, len), b = Math.min(i.end, len);
-                var annotation = holder.newAnnotation(i.severity, i.message);
-                if (b > a)
-                    annotation.range(new TextRange(a, b));
-                else
-                    annotation.fileLevel();
-                annotation.create();
-            }
+        if (report == null) return;
+        if (!report.stamp.equals(Revision.of(file))
+            || !PsiDocumentManager.getInstance(file.getProject()).isCommitted(file.getViewProvider().getDocument())) {
+            // A concurrent VFS refresh or PSI commit can invalidate the final pass after
+            // typing. Discard its diagnostics, but don't leave the editor without a pass.
+            var compiler = CompilerSupport.of(file.getProject());
+            var target = file.getVirtualFile();
+            if (target != null && target.isValid() && !compiler.waiting(target)) compiler.schedule(target);
+            return;
+        }
+        for (var i : report.issues) {
+            int len = file.getTextLength();
+            int a = Math.min(i.start, len), b = Math.min(i.end, len);
+            var annotation = holder.newAnnotation(i.severity, i.message);
+            if (b > a)
+                annotation.range(new TextRange(a, b));
+            else
+                annotation.fileLevel();
+            report.actions(i).forEach(annotation::withFix);
+            annotation.create();
+        }
     }
     public static final class Saved implements FileDocumentManagerListener {
         @Override
@@ -202,7 +243,8 @@ public final class Diagnostics
                 return;
             doc.putUserData(SAVED, doc.getModificationStamp());
             for (var p : ProjectManager.getInstance().getOpenProjects()) {
-                if (p.isDisposed())
+                if (p.isDisposed() || !com.intellij.openapi.roots.ProjectFileIndex.getInstance(p).isInContent(v)
+                    && !FileEditorManager.getInstance(p).isFileOpen(v))
                     continue;
                 CompilerSupport.of(p).ready(v);
                 var f = PsiManager.getInstance(p).findFile(v);

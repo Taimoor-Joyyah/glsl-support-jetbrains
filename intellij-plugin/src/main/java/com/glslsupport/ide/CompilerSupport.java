@@ -15,7 +15,7 @@ import java.util.*;
 import org.jetbrains.annotations.NotNull;
 
 public final class CompilerSupport implements Disposable {
-    private final AnalysisCache cache = new AnalysisCache(32L << 20, NativeCompiler::compile);
+    private volatile AnalysisCache cache = new AnalysisCache(32L << 20, NativeCompiler::compile);
     private record Dependencies(Set<String> inputs, boolean owner) {}
     private final Map<VirtualFile, Dependencies> dependencies = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<VirtualFile, Runnable> pending = new java.util.concurrent.ConcurrentHashMap<>();
@@ -54,6 +54,7 @@ public final class CompilerSupport implements Disposable {
             });
     }
     void track(PsiFile view, Set<String> inputs, boolean owner) {
+        if (!Settings.of(project).getState().includesEnabled) return;
         VirtualFile file = view.getVirtualFile();
         if (file != null) {
             if (inputs.isEmpty())
@@ -63,6 +64,7 @@ public final class CompilerSupport implements Disposable {
         }
     }
     List<PsiFile> owners(PsiFile file) {
+        if (!Settings.of(project).getState().includesEnabled) return List.of();
         String name = file.getName().toLowerCase(Locale.ROOT);
         if (!name.endsWith(".glslh") && !name.endsWith(".glsl"))
             return List.of();
@@ -75,7 +77,7 @@ public final class CompilerSupport implements Disposable {
             .filter(Objects::nonNull)
             .toList();
     }
-    private synchronized void schedule(VirtualFile file) {
+    synchronized void schedule(VirtualFile file) {
         ready(file);
         if (project.isDisposed())
             return;
@@ -108,6 +110,12 @@ public final class CompilerSupport implements Disposable {
         if (previous != null)
             alarm.cancelRequest(previous);
     }
+    synchronized void settingsChanged() {
+        cache = new AnalysisCache(32L << 20, NativeCompiler::compile);
+        pending.clear();
+        dependencies.clear();
+        alarm.cancelAllRequests();
+    }
     @Override
     public void dispose() {
         pending.clear();
@@ -121,7 +129,7 @@ public final class CompilerSupport implements Disposable {
         var jar = PathManager.getJarForClass(CompilerSupport.class);
         if (jar == null)
             throw new IllegalStateException("GLSL Support plugin path unavailable");
-        NativeCompiler.load(jar.resolveSibling("native/win-x64/glsl_support.dll"));
+        NativeCompiler.loadBundled(jar);
         return cache.analyze(req);
     }
     static CompilerSupport of(Project p) {
@@ -156,6 +164,7 @@ public final class CompilerSupport implements Disposable {
             headers.putAll(r.headers());
         }
         return new PipelineInput(List.copyOf(stages),
-            new NativeCompiler.Request(target, NativeCompiler.Operation.LINK, units, headers, Settings.of(p).roots(p)));
+            new NativeCompiler.Request(target, NativeCompiler.Operation.LINK, units, headers,
+                stages.getFirst().includeRoots(), stages.getFirst().graph().includesEnabled()));
     }
 }

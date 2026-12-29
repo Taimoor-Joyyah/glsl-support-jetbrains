@@ -22,7 +22,7 @@ public final class ShaderBenchmark {
         var unit = new NativeCompiler.Unit("shader" + index + ".vert",
             "#version 450\n#include \"" + header + "\"\nvoid main(){ gl_Position=vec4(v); }", CONFIG);
         return new NativeCompiler.Request(0, NativeCompiler.Operation.CHECK, List.of(unit),
-            Map.of(header, "const float v=" + value + ";"), List.of());
+            Map.of(header, "const float v=" + value + ";"), List.of(), true);
     }
 
     private static double inspectionMedianMillis() {
@@ -38,7 +38,8 @@ public final class ShaderBenchmark {
             long start = System.nanoTime();
             var findings = Editing.inspect(workspace, "locals.vert");
             long elapsed = System.nanoTime() - start;
-            if (findings.size() != LOCALS / 2) throw new AssertionError(findings);
+            if (findings.stream().filter(f -> f.message().startsWith("Unused local '")).count() != LOCALS / 2)
+                throw new AssertionError(findings);
             if (i >= 0) samples[i] = elapsed;
         }
         Arrays.sort(samples);
@@ -58,7 +59,7 @@ public final class ShaderBenchmark {
         long start = System.nanoTime();
         var trees = new LinkedHashMap<String, Syntax>();
         sources.forEach((path, text) -> trees.put(path, new Syntax(text)));
-        var workspace = new Workspace(trees, List.of(), Map.of());
+        var workspace = new Workspace(trees, List.of(), CONFIG, null, true);
         for (String file : trees.keySet()) workspace.visible(file);
         double indexMillis = (System.nanoTime() - start) / 1e6;
         long[] samples = new long[1024];
@@ -88,15 +89,28 @@ public final class ShaderBenchmark {
         start = System.nanoTime();
         for (int i = 0; i < 64; i++) cache.analyze(request(i, i == 7 ? "2.0" : "1.0"));
         double editMillis = (System.nanoTime() - start) / 1e6;
-        if (calls.get() - before != 1)
+        int recompiled = calls.get() - before;
+        if (recompiled != 1)
             throw new AssertionError("Unrelated shaders recompiled");
         long heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
+        before = calls.get();
+        start = System.nanoTime();
+        for (int i = 0; i < 64; i++) cache.analyze(request(i, i == 7 ? "2.0" : "1.0"));
+        double hitMillis = (System.nanoTime() - start) / 1e6;
+        if (calls.get() != before) throw new AssertionError("Unchanged inputs missed the cache");
+        var standalone = new NativeCompiler.Unit("standalone.vert", "#version 450\nvoid main(){}", CONFIG);
+        for (int pass = 0; pass < 2; pass++)
+            cache.analyze(new NativeCompiler.Request(0, NativeCompiler.Operation.CHECK, List.of(standalone),
+                Map.of("common.glslh", "const int x = " + pass + ";"), List.of("headers"), false));
+        int disabledRecompiled = calls.get() - before - 1;
+        if (disabledRecompiled != 0) throw new AssertionError("Disabled header edit invalidated its root");
         System.out.printf(Locale.ROOT,
             "{\"files\":%d,\"globalsPerShader\":%d,\"sourceIndexMs\":%.3f,\"warmCompletionSamples\":%d,"
                 + "\"warmCompletionMedianUs\":%.3f,\"warmCompletionP95Us\":%.3f,\"singleHeaderSweepMs\":%.3f,"
                 + "\"shaderRequestsAfterEdit\":64,\"recompiledAfterEdit\":%d,\"inspectionLocals\":%d,"
-                + "\"warmInspectionMedianMs\":%.3f,\"heapUsedAtEndBytes\":%d}%n",
+                + "\"warmInspectionMedianMs\":%.3f,\"heapUsedAtEndBytes\":%d,"
+                + "\"cachedSweepMs\":%.3f,\"recompiledWithIncludesOff\":%d}%n",
             trees.size(), DECLARATIONS, indexMillis, samples.length, samples[511] / 1e3, samples[972] / 1e3,
-            editMillis, calls.get() - before, LOCALS, inspectMillis, heap);
+            editMillis, recompiled, LOCALS, inspectMillis, heap, hitMillis, disabledRecompiled);
     }
 }

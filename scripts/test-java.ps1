@@ -2,12 +2,12 @@ param([ValidateSet('core','bridge')][string]$Stage='core')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 . "$PSScriptRoot/distribution.ps1"
-$runner = 'build/downloads/junit.jar'
+$runner = 'build/downloads/junit-platform-console-standalone-6.1.3.jar'
 if (!(Test-Path $runner)) {
     New-Item -ItemType Directory -Force build/downloads | Out-Null
-    Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/1.11.4/junit-platform-console-standalone-1.11.4.jar' -OutFile $runner
+    Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/6.1.3/junit-platform-console-standalone-6.1.3.jar' -OutFile $runner
 }
-if ((Get-FileHash $runner).Hash -ne 'B016EF6B1C3454D6D7C2C88CE081DABF289699686AF6622D6E4E2E1B54B4A2FC') {throw 'JUnit archive checksum mismatch'}
+if ((Get-FileHash $runner).Hash -ne 'E62B96AC475DBCDE8599EA905D088F65D90778F86E259B856A49FA5C4EA256EC') {throw 'JUnit archive checksum mismatch'}
 $modules=@('language-core')
 if($Stage -eq 'bridge'){$modules+='native-bridge'}
 $dest="build/tests/$Stage"

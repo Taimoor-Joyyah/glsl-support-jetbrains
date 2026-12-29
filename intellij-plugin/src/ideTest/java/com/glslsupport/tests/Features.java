@@ -45,7 +45,7 @@ final class Features {
             try (var in = page.toURL().openStream()) {
                 check(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).contains("mathjax/MathJax.js?config=TeX-AMS-MML_SVG"), "installed page uses local math");
             }
-            try (var in = page.resolve("mathjax/extensions/MathML/content-mathml.js").toURL().openStream()) {
+            try (var in = page.resolve("mathjax/startup.js").toURL().openStream()) {
                 check(in.read() >= 0, "deferred math available");
             }
         } catch (Exception ex) {

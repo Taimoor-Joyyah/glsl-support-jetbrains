@@ -45,9 +45,12 @@ public final class EditorFeatures {
                             String path = line.substring(cut + 1);
                             int slash = path.lastIndexOf('/');
                             String parent = slash < 0 ? "" : path.substring(0, slash + 1);
-                            var dirs = new ArrayList<>(ProjectAccess.roots(file.getProject()));
-                            if (file.getVirtualFile() != null)
-                                dirs.addFirst(file.getVirtualFile().getParent().getPath());
+                            if (!w.includesAllowed(key, pos)) {
+                                output.stopHere();
+                                return;
+                            }
+                            var dirs = Workspace.includeDirectories(key, line.charAt(cut) == '<', ProjectAccess.roots(file.getProject()));
+                            var seen = new HashSet<String>();
                             var results = output.withPrefixMatcher(path.substring(slash + 1));
                             for (String dir : dirs) {
                                 var pathToFolder = Workspace.resolvePath(dir, parent);
@@ -57,10 +60,11 @@ public final class EditorFeatures {
                                     pathToFolder);
                                 if (folder != null)
                                     for (var child : folder.getChildren())
-                                        if (child.isDirectory()
-                                            || child.getFileType() == GlslLanguage.Type.INSTANCE)
+                                        if ((child.isDirectory() || child.getFileType() == GlslLanguage.Type.INSTANCE)
+                                            && seen.add(child.getName()))
                                             results.addElement(LookupElementBuilder.create(
-                                                child.getName() + (child.isDirectory() ? "/" : "")));
+                                                child.getName() + (child.isDirectory() ? "/" : ""))
+                                                .withTailText("  " + folder.getPresentableUrl(), true));
                             }
                             return;
                         }
@@ -121,7 +125,85 @@ public final class EditorFeatures {
         }
     }
     public static final class Docs extends AbstractDocumentationProvider {
+        // A directive is a single PSI node. Preserve the precise hovered word, including
+        // arguments in #if and #define, without retaining an editor or moving its caret.
+        private static final class MacroTarget extends com.intellij.psi.impl.FakePsiElement {
+            final PsiElement origin;
+            final String name, html;
+            final int start;
+            MacroTarget(PsiElement origin, String name, int start, String html) {
+                this.origin = origin;
+                this.name = name;
+                this.start = start;
+                this.html = html;
+            }
+            public PsiElement getParent() { return origin; }
+            public Language getLanguage() { return GlslLanguage.INSTANCE; }
+            public String getName() { return name; }
+            public int getTextOffset() { return start; }
+            public TextRange getTextRange() { return TextRange.from(start, name.length()); }
+        }
+        private static String macroHtml(PsiFile file, PipelineContexts.Context context, Workspace.MacroInfo info) {
+            var result = new StringBuilder("<pre>").append(StringUtil.escapeXmlEntities(info.definition())).append("</pre>");
+            if (info.expansion() != null) {
+                String value = info.expansion().isEmpty() ? "(empty)" : info.expansion();
+                result.append("<p>Resolved value <code>").append(StringUtil.escapeXmlEntities(value)).append("</code>");
+                if (info.value() != null) result.append(" = <b>").append(info.value()).append("</b>");
+                result.append("</p>");
+            }
+            String source;
+            if (info.file() != null) {
+                var text = context.graph().files.get(info.file()).source;
+                long line = 1 + text.substring(0, info.offset()).chars().filter(c -> c == '\n').count();
+                source = Settings.relative(file.getProject(), info.file()) + ":" + line;
+            } else if (context.pipelineMacros().containsKey(info.name())) source = "Pipeline";
+            else if (context.variantMacros().containsKey(info.name())) source = "Variant";
+            else source = "Predefined";
+            return result.append("<p>").append(StringUtil.escapeXmlEntities(source + " · " + context.label()))
+                .append("</p>").toString();
+        }
+        @Override public PsiElement getCustomDocumentationElement(Editor editor, PsiFile file, PsiElement context, int offset) {
+            if (!(file instanceof GlslLanguage.File) || offset < 0 || offset >= file.getTextLength()) return null;
+            var current = PipelineContexts.of(file.getProject()).current(file);
+            var info = current.graph().macroAt(ProjectAccess.key(file), offset);
+            if (info == null) return null;
+            var leaf = file.findElementAt(offset);
+            if (leaf == null) return null;
+            int start = offset;
+            var text = file.getViewProvider().getContents();
+            while (start > 0 && Character.isJavaIdentifierPart(text.charAt(start - 1))) start--;
+            return new MacroTarget(leaf, info.name(), start, macroHtml(file, current, info));
+        }
+        private static String macroDoc(PsiElement element, PsiElement original) {
+            if (element instanceof MacroTarget macro) return macro.html;
+            var source = original != null ? original : element;
+            if (source == null || !(source.getContainingFile() instanceof GlslLanguage.File file)) return null;
+            var current = PipelineContexts.of(file.getProject()).current(file);
+            var info = current.graph().macroAt(ProjectAccess.key(file), source.getTextOffset());
+            return info == null ? null : macroHtml(file, current, info);
+        }
+        @Override public String getQuickNavigateInfo(PsiElement element, PsiElement original) {
+            return macroDoc(element, original);
+        }
         public String generateDoc(PsiElement element, PsiElement original) {
+            var macro = macroDoc(element, original);
+            if (macro != null) return macro;
+            if (original != null && original.getContainingFile() instanceof GlslLanguage.File file) {
+                var model = ProjectAccess.model(file);
+                for (var inc : model.includes) {
+                    if (inc.start() < original.getTextRange().getStartOffset()
+                        || inc.start() >= original.getTextRange().getEndOffset()) continue;
+                    var graph = ProjectAccess.graph(file);
+                    var key = ProjectAccess.key(file);
+                    if (!graph.includesAllowed(key, inc.start())) break;
+                    var html = new StringBuilder("<b>").append(StringUtil.escapeXmlEntities(
+                        Objects.requireNonNullElse(graph.include(key, inc), "Unresolved include")))
+                        .append("</b><p>Search order</p><ol>");
+                    for (var dir : Workspace.includeDirectories(key, inc.system(), ProjectAccess.roots(file.getProject())))
+                        html.append("<li>").append(StringUtil.escapeXmlEntities(dir)).append("</li>");
+                    return html.append("</ol>").toString();
+                }
+            }
             var e = element instanceof GlslLanguage.Named ? element : original != null ? original : element;
             if (e == null || !(e.getContainingFile() instanceof GlslLanguage.File))
                 return null;
@@ -134,6 +216,7 @@ public final class EditorFeatures {
             var hits = w.resolve(ProjectAccess.key(e.getContainingFile()), e.getTextOffset());
             if (!hits.isEmpty()) {
                 var h = hits.getFirst();
+                if (h.symbol().kind() == Syntax.Kind.MACRO) return null;
                 return "<pre>" + StringUtil.escapeXmlEntities(h.symbol().display()) + "</pre><p>"
                     + StringUtil.escapeXmlEntities(h.file()) + "</p>";
             }
@@ -289,6 +372,13 @@ public final class EditorFeatures {
         }
         public String getCommentedBlockCommentSuffix() {
             return null;
+        }
+    }
+    public static final class IncludeTemplates extends TemplateContextType {
+        public IncludeTemplates() { super("GLSL includes"); }
+        public boolean isInContext(@NotNull TemplateActionContext c) {
+            return c.getFile() instanceof GlslLanguage.File f && Settings.of(f.getProject()).getState().includesEnabled
+                && ProjectAccess.graph(f).includesAllowed(ProjectAccess.key(f), c.getStartOffset());
         }
     }
     public static final class Templates extends TemplateContextType {

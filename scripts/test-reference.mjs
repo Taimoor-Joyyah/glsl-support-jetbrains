@@ -30,7 +30,8 @@ function send(method, params = {}) {
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
             pending.delete(id);
-            reject(Error("Timed out calling " + method));
+            reject(Error("Timed out calling " + method + " " + (params.expression ?? "") + "\n" +
+                [...files].slice(-10).join("\n") + "\n" + [...errors, ...messages.slice(-8)].join("\n")));
         }, 30000);
         pending.set(id, message => {
             clearTimeout(timer);
@@ -86,6 +87,8 @@ async function connect() {
             errors.push(data.errorText + " " + urls.get(data.requestId));
         } else if (message.method === "Runtime.exceptionThrown") {
             errors.push(data.exceptionDetails.exception?.description || data.exceptionDetails.text);
+        } else if (message.method === "Runtime.consoleAPICalled") {
+            messages.push(data.args.map(arg => arg.value || arg.description).join(" "));
         } else if (message.method === "Log.entryAdded") {
             messages.push(data.entry.text);
         }
@@ -104,7 +107,7 @@ async function waitFor(expression, page) {
         assert.deepEqual(errors, [], page);
         await delay(100);
     }
-    const state = await evaluate("({url:location.href, type:document.contentType, ready:document.readyState, math:window.MathJax?.isReady, version:window.MathJax?.version, scripts:[...document.scripts].map(s=>s.src)})");
+    const state = await evaluate("({url:location.href, type:document.contentType, ready:document.readyState, version:window.MathJax?.version, scripts:[...document.scripts].map(s=>s.src)})");
     throw Error(page + " did not finish loading: " + JSON.stringify(state) + "\n" +
         [...files].slice(-10).join("\n") + "\n" + [...errors, ...messages.slice(-8)].join("\n"));
 }
@@ -131,12 +134,15 @@ try {
         await waitFor("location.href === " + JSON.stringify(url) + " && document.readyState === 'complete'", name);
         assert.equal(await evaluate("navigator.onLine"), false);
         if (hasScript) {
-            await waitFor("window.MathJax?.isReady", name);
+            await waitFor("!!window.MathJax?.startup?.promise", name);
+            // MathJax 4 may split an inline equation across several SVGs. Check each individual
+            // equation for attached output so a split cannot hide a missing formula elsewhere.
             const rendered = await evaluate(
-                "new Promise(resolve => MathJax.Hub.Queue(() => resolve([" +
-                "MathJax.Hub.getAllJax().length, document.querySelectorAll('.MathJax_SVG svg').length, " +
-                "document.querySelectorAll('.MathJax_Error, .MathJax_SVG_Error').length])))");
-            assert.deepEqual(rendered, [count, count, 0], name + " rendered equations");
+                "MathJax.startup.promise.then(() => [MathJax.version, " +
+                "[...MathJax.startup.document.math].length, [...MathJax.startup.document.math].filter(item => " +
+                "item.typesetRoot?.isConnected && item.typesetRoot.querySelector('svg')).length, " +
+                "document.querySelectorAll('[data-mjx-error], [data-mml-node=merror], mjx-merror').length])");
+            assert.deepEqual(rendered, ["4.1.3", count, count, 0], name + " rendered equations");
             equations += count;
         }
         assert.deepEqual(errors, [], name);
@@ -144,8 +150,7 @@ try {
     if (!selected.length) {
         assert.ok(pages.length >= 544);
         assert.ok(equations >= 700);
-        assert.ok(files.has("mathjax/extensions/MathML/content-mathml.js"), "deferred MathML converter");
-        assert.ok([...files].some(name => name.includes("/SVG/fonts/")), "deferred SVG glyphs");
+        assert.ok(files.has("mathjax/startup.js"), "local TeX and MathML converter");
         const overview = pathToFileURL(path.join(library, "OpenGL46.xhtml")).href;
         await send("Page.navigate", {url: overview});
         await waitFor("location.href === " + JSON.stringify(overview) + " && !!document.querySelector('a')", "overview");
@@ -154,9 +159,11 @@ try {
             assert.equal(await evaluate("getComputedStyle(document.body).backgroundColor"), background, mode + " edition theme");
         }
         await evaluate("document.querySelector('a[href=\"glPolygonOffsetClamp.xhtml\"]').click()");
-        await waitFor("location.pathname.endsWith('/glPolygonOffsetClamp.xhtml') && window.MathJax?.isReady", "offline cross-reference");
-        await evaluate("new Promise(resolve => MathJax.Ajax.Require('[MathJax]/localization/fr/fr.js', resolve))");
-        assert.ok(files.has("mathjax/localization/fr/fr.js"), "on-demand language module");
+        await waitFor("location.pathname.endsWith('/glPolygonOffsetClamp.xhtml') && !!window.MathJax?.startup?.promise", "offline cross-reference");
+        await evaluate("MathJax.startup.promise.then(() => MathJax.loader.load('[tex]/cancel')).then(() => true)");
+        assert.ok(files.has("mathjax/input/tex/extensions/cancel.js"), "on-demand TeX module");
+        await evaluate("MathJax.loader.load('[mathjax]/mathjax-newcm-font/svg/dynamic/arrows').then(() => true)");
+        assert.ok(files.has("mathjax/mathjax-newcm-font/svg/dynamic/arrows.js"), "deferred SVG glyphs");
         const clip = pathToFileURL(path.join(library, "glClipControl.xhtml")).href;
         await send("Page.navigate", {url: clip});
         await waitFor("location.href === " + JSON.stringify(clip) + " && !!document.querySelector('a[href^=\"specs/\"]')", "extension source");

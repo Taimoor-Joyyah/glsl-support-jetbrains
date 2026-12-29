@@ -30,6 +30,15 @@ public final class SymbolNavigation {
     static Syntax.Symbol symbol(PsiElement e) {
         return e == null ? null : ProjectAccess.model(e.getContainingFile()).declaration(e.getTextOffset());
     }
+    private static Workspace.Location source(PsiElement e, Workspace graph) {
+        String key = ProjectAccess.key(e.getContainingFile());
+        if (!graph.active(key, e.getTextOffset()))
+            return null;
+        var hits = graph.resolve(key, e.getTextOffset());
+        if (hits.isEmpty() || hits.stream().anyMatch(hit -> !graph.equivalent(hits.getFirst(), hit)))
+            return null;
+        return hits.getFirst();
+    }
     static GlslLanguage.Named caller(PsiElement element) {
         if (element == null || !(element.getContainingFile() instanceof GlslLanguage.File file))
             return null;
@@ -42,18 +51,18 @@ public final class SymbolNavigation {
     }
     public static final class Types implements TypeDeclarationProvider {
         public PsiElement[] getSymbolTypeDeclarations(@NotNull PsiElement e) {
-            var decl = named(e);
-            var s = symbol(decl);
-            if (s == null)
+            if (!(e.getContainingFile() instanceof GlslLanguage.File file))
                 return null;
-            var file = decl.getContainingFile();
+            // A header's own pin can differ from that of the shader that made the request.
             var w = ProjectAccess.graph(file);
+            var origin = source(e, w);
+            if (origin == null) return null;
             var hits = new ArrayList<PsiElement>();
-            for (var entry : w.files.entrySet())
-                for (var type : entry.getValue().symbols)
+            for (String path : w.visible(ProjectAccess.key(file)))
+                for (var type : w.files.get(path).named(origin.symbol().type()))
                     if ((type.kind() == Syntax.Kind.TYPE || type.kind() == Syntax.Kind.BLOCK)
-                        && type.name().equals(s.type())) {
-                        var n = ProjectAccess.named(file, new Workspace.Location(entry.getKey(), type));
+                        && w.active(path, type.at())) {
+                        var n = ProjectAccess.named(file, new Workspace.Location(path, type));
                         if (n != null)
                             hits.add(n);
                     }
@@ -64,25 +73,36 @@ public final class SymbolNavigation {
         implements QueryExecutor<PsiElement, DefinitionsScopedSearch.SearchParameters> {
         public boolean execute(@NotNull DefinitionsScopedSearch.SearchParameters params,
             @NotNull Processor<? super PsiElement> consumer) {
-            var decl = named(params.getElement());
-            var s = symbol(decl);
-            if (s == null || s.kind() != Syntax.Kind.FUNCTION)
+            var e = params.getElement();
+            if (!(e.getContainingFile() instanceof GlslLanguage.File file))
                 return true;
-            var path = ProjectAccess.key(decl.getContainingFile());
-            for (var item : StubIndex.getElements(GlslLanguage.SymbolIndex.KEY, s.name(), decl.getProject(),
-                     GlobalSearchScope.projectScope(decl.getProject()), GlslLanguage.Named.class)) {
+            var context = PipelineContexts.of(file.getProject()).current(file);
+            var graph = context.graph();
+            var origin = source(e, graph);
+            if (origin == null || origin.symbol().kind() != Syntax.Kind.FUNCTION) return true;
+            var s = origin.symbol();
+            var visible = graph.visible(ProjectAccess.key(file));
+            for (var item : StubIndex.getElements(GlslLanguage.SymbolIndex.KEY, s.name(), file.getProject(),
+                     GlobalSearchScope.projectScope(file.getProject()), GlslLanguage.Named.class)) {
+                if (!PsiSearchScopeUtil.isInScope(params.getScope(), item)) continue;
                 var f = item.getContainingFile();
                 var model = ProjectAccess.model(f);
                 var def = symbol(item);
                 if (def == null || def.kind() != Syntax.Kind.FUNCTION || !def.parameters().equals(s.parameters())
-                    || !model.source.substring(def.start(), def.end()).contains("{"))
+                    || !model.word(model.indexAt(def.end() - 1)).equals("}"))
                     continue;
-                if ((ProjectAccess.graph(f).visible(ProjectAccess.key(f)).contains(path)
-                        || ProjectAccess.graph(decl.getContainingFile())
-                            .visible(path)
-                            .contains(ProjectAccess.key(f)))
-                    && !consumer.process(item))
-                    return false;
+                String key = ProjectAccess.key(f);
+                if (visible.contains(key)) {
+                    if (!graph.active(key, def.at())) continue;
+                } else {
+                    // A standalone prototype may be implemented by shaders that include its header.
+                    if (context.pipeline() != null || !file.getName().endsWith(".glslh")
+                        || !Settings.of(file.getProject()).getState().includesEnabled) continue;
+                    var owner = ProjectAccess.graph(f);
+                    if (!owner.visible(key).contains(origin.file()) || !owner.active(origin.file(), s.at())
+                        || !owner.active(key, def.at())) continue;
+                }
+                if (!consumer.process(item)) return false;
             }
             return true;
         }

@@ -58,6 +58,7 @@ public final class Settings implements PersistentStateComponent<Settings.Data> {
         public int target;
         public int validationDelaySeconds = 6;
         public String fallback = "VERTEX";
+        public boolean includesEnabled;
         public List<String> includes = new ArrayList<>();
         public Map<String, Integer> targets = new LinkedHashMap<>();
         public Map<String, String> stageMacros = new LinkedHashMap<>();
@@ -81,6 +82,8 @@ public final class Settings implements PersistentStateComponent<Settings.Data> {
         new com.intellij.openapi.util.SimpleModificationTracker();
     void changed() {
         changes.incModificationCount();
+        var compiler = project.getServiceIfCreated(CompilerSupport.class);
+        if (compiler != null) compiler.settingsChanged();
         PipelineContexts.notifyChanged(project);
     }
     public static Settings of(Project p) {
@@ -123,6 +126,7 @@ public final class Settings implements PersistentStateComponent<Settings.Data> {
         return Workspace.path(file);
     }
     List<String> roots(Project p) {
+        if (!data.includesEnabled) return List.of();
         var root = Path.of(Objects.requireNonNullElse(p.getBasePath(), ""));
         return data.includes.stream()
             .filter(s -> !s.isBlank())
@@ -135,26 +139,31 @@ public final class Settings implements PersistentStateComponent<Settings.Data> {
         return f == null || f.variants.isEmpty() ? List.of(new Variant()) : List.copyOf(f.variants);
     }
     Variant variant(PsiFile file, String id) {
-        var path = relative(file.getProject(), ProjectAccess.key(file));
+        return variant(relative(file.getProject(), ProjectAccess.key(file)), id);
+    }
+    private Variant variant(String path, String id) {
         var options = data.files.get(path);
-        String wanted = id != null ? id : options == null ? "Default" : options.active;
-        return variants(file)
+        if (options == null || options.variants.isEmpty()) return new Variant();
+        String wanted = id == null || id.isBlank() ? options.active : id;
+        return options.variants
                         .stream()
                         .filter(x -> x.id.equals(wanted) || x.name.equals(wanted))
                         .findFirst()
-                        .orElseGet(() -> variants(file).getFirst());
+                        .orElseGet(() -> options.variants.getFirst());
     }
     ShaderConfig.Effective effective(PsiFile file, String id) {
-        var path = relative(file.getProject(), ProjectAccess.key(file));
-        Variant v = variant(file, id);
+        return effective(relative(file.getProject(), ProjectAccess.key(file)), id, data.fallback, data.stageMacros);
+    }
+    ShaderConfig.Effective effective(String path, String id, String fallback, Map<String, String> stageMacros) {
+        Variant v = variant(path, id);
         var macros = new LinkedHashMap<String, ShaderConfig.Stage>();
-        data.stageMacros.forEach((k, s) -> {
+        stageMacros.forEach((k, s) -> {
             var stage = stage(s);
             if (stage != null)
                 macros.put(k, stage);
         });
         return ShaderConfig.resolve(path, data.target, data.targets,
-            Objects.requireNonNullElse(stage(data.fallback), ShaderConfig.Stage.VERTEX), macros,
+            Objects.requireNonNullElse(stage(fallback), ShaderConfig.Stage.VERTEX), macros,
             new ShaderConfig.Variant(
                 v.name, stage(v.stage), v.target < 0 ? null : v.target, v.version, v.profile, v.macros));
     }
