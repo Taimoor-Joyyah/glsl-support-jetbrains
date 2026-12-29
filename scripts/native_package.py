@@ -1,11 +1,12 @@
-"""Build a target-specific ZIP from the tested Windows x64 package without recompiling Java."""
+"""Shared layout, binary validation and assembly for the universal plugin ZIP."""
 from dataclasses import dataclass
-import io
+import hashlib
 from pathlib import Path
 import re
 import struct
 import xml.etree.ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
+from tempfile import NamedTemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 DESCRIPTOR = "META-INF/plugin.xml"
@@ -21,10 +22,6 @@ class Target:
     cpu: str
 
     @property
-    def filename(self):
-        return f"{NAME}-{VERSION}-{self.os}-{self.cpu}.zip"
-
-    @property
     def library(self):
         return {"windows": "glsl_support.dll", "linux": "libglsl_support.so", "mac": "libglsl_support.dylib"}[self.os]
 
@@ -33,10 +30,6 @@ class Target:
         system = "win" if self.os == "windows" else self.os
         arch = "x64" if self.cpu == "x86_64" else "arm64"
         return f"GLSLSupport/lib/native/{system}-{arch}/{self.library}"
-
-    @property
-    def modules(self):
-        return (f"com.intellij.modules.os.{self.os}", f"com.intellij.modules.arch.{self.cpu}")
 
     def check_binary(self, data):
         # Reject static archives, executables and mismatched or fat libraries.
@@ -60,44 +53,81 @@ class Target:
 TARGETS = {f"{os}-{cpu}": Target(os, cpu)
            for os in ("windows", "linux", "mac") for cpu in ("x86_64", "arm64")}
 BASE = TARGETS["windows-x86_64"]
+UNIVERSAL = f"{NAME}-{VERSION}.zip"
+WINDOWS = f"{NAME}-{VERSION}-windows-x86_64.zip"
+DIST = ROOT / "dist"
+BUILD = ROOT / "build/distributions"
 
 
-def target_for(package):
+def checksum(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name
+
+
+def verify_checksum(path):
+    lines = (path.parent / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    if [line for line in lines if line.split()[-1:] == [path.name]] != [checksum(path)]:
+        raise ValueError(f"Missing, duplicate or invalid checksum for {path.name}")
+
+
+def read_package(path):
+    with ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(set(names)) != len(names):
+            raise ValueError("Duplicate ZIP entry")
+        return {name: archive.read(name) for name in names}
+
+
+def validate_native(files, targets):
+    expected = {target.entry for target in targets}
+    present = {name for name in files if name.startswith("GLSLSupport/lib/native/")}
+    if present != expected:
+        raise ValueError(f"Unexpected or missing native entries: {present ^ expected}")
+    for target in targets:
+        target.check_binary(files[target.entry])
+
+
+def write_package(path, files, targets):
+    validate_native(files, targets)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Stable entry order and dates keep the archive independent of the assembly host.
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+    try:
+        with ZipFile(temp, "w") as out:
+            for name in sorted(files):
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                out.writestr(entry, files[name], compress_type=ZIP_DEFLATED, compresslevel=9)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def build_local(directory, path):
+    """Use a freshly built JAR and Windows DLL. Only reuse ports from the same verified version."""
+    files = {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+    if path.name == WINDOWS:
+        write_package(path, files, [BASE])
+        return
+    if path.name != UNIVERSAL or "-" in VERSION:
+        raise ValueError(f"Unexpected output {path.name}")
+    published = DIST / UNIVERSAL
+    if not published.is_file():
+        raise ValueError("No staged universal ZIP. Use package.ps1 -WindowsOnly to start a native release.")
+    verify_checksum(published)
+    staged = read_package(published)
+    validate_native(staged, TARGETS.values())
     for target in TARGETS.values():
-        if package.name == target.filename:
-            return target
-    raise ValueError(f"Expected a {VERSION} GLSL Support distribution, got {package.name}")
+        if target != BASE:
+            files[target.entry] = staged[target.entry]
+    write_package(path, files, TARGETS.values())
 
 
-def targeted_jar(data, target):
-    result = io.BytesIO()
-    with ZipFile(io.BytesIO(data)) as source, ZipFile(result, "w") as out:
-        for item in source.infolist():
-            body = source.read(item)
-            if item.filename == DESCRIPTOR:
-                for original, module in zip(BASE.modules, target.modules):
-                    key = f'id="{original}"'.encode()
-                    if body.count(key) != 1:
-                        raise ValueError(f"Missing or repeated platform dependency {original}")
-                    body = body.replace(key, f'id="{module}"'.encode())
-            out.writestr(item, body)
-    return result.getvalue()
-
-
-def package_native(base, target, library, directory):
-    if target_for(base) != BASE or target == BASE or library.name != target.library:
-        raise ValueError("Expected the Windows x64 base package and a matching experimental library")
-    binary = library.read_bytes()
-    target.check_binary(binary)
-    directory.mkdir(parents=True, exist_ok=True)
-    dest = directory / target.filename
-    with ZipFile(base) as source, ZipFile(dest, "w", ZIP_DEFLATED) as out:
-        for item in source.infolist():
-            name = item.filename.replace("\\", "/")
-            if name == BASE.entry:
-                out.writestr(target.entry, binary)
-            elif name == JAR:
-                out.writestr(JAR, targeted_jar(source.read(item), target))
-            else:
-                out.writestr(name, source.read(item))
-    return dest
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    build_local(args.directory, args.output)

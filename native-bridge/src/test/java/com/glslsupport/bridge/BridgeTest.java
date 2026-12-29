@@ -44,6 +44,7 @@ class BridgeTest {
             assertInstanceOf(UnsatisfiedLinkError.class, missing.getCause());
             assertTrue(missing.getCause().getMessage().contains(System.getProperty("os.arch")));
             assertTrue(missing.getCause().getMessage().contains(System.mapLibraryName("glsl_support")));
+            assertTrue(missing.getCause().getMessage().contains("Reinstall GLSL Support"));
             var oldDll = Path.of(System.getProperty("glsl.native")).resolveSibling(System.mapLibraryName("compiler_abi2_test"));
             assertTrue(Files.isRegularFile(oldDll), oldDll.toString());
             var old = assertThrows(InvocationTargetException.class, () -> load.invoke(null, oldDll));

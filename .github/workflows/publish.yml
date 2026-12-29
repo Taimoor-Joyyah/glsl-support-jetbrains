@@ -1,14 +1,17 @@
-name: Publish verified installers
+name: Verify and publish the universal installer
 
 on:
   push:
+    branches: ['main']
+    paths: ['dist/*.zip']
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -16,18 +19,63 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check the tagged commit, IDE availability, packages and hashes
+      - name: Check the commit, IDE downloads and release checksum
         run: |
           git merge-base --is-ancestor HEAD origin/main
           curl -fsSL --retry 3 'https://data.services.jetbrains.com/products/releases?code=IIU,CL,PCP&latest=true&type=release' -o "$RUNNER_TEMP/ides.json"
           python3 scripts/check-ide-targets.py "$RUNNER_TEMP/ides.json"
           python3 scripts/stage-native.py --verify
-      - name: Publish the checked ZIPs and their SHA-256 list
+          python3 scripts/test-packaging.py dist
+
+  smoke:
+    needs: verify
+    name: Universal ZIP on ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows-x86_64, runner: windows-2025, java: x64}
+          - {target: windows-arm64, runner: windows-11-arm, java: aarch64}
+          - {target: linux-x86_64, runner: ubuntu-22.04, java: x64}
+          - {target: linux-arm64, runner: ubuntu-22.04-arm, java: aarch64}
+          - {target: mac-x86_64, runner: macos-15-intel, java: x64}
+          - {target: mac-arm64, runner: macos-15, java: aarch64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '21'
+          distribution: temurin
+          architecture: ${{ matrix.java }}
+      - name: Inspect exports and exercise the shipped compiler without an IDE
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; else python=python3; fi
+          "$python" scripts/test-native-package.py "${{ matrix.target }}" --smoke
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the verified ZIP and its SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          python3 scripts/stage-native.py --verify
           version="${GITHUB_REF_NAME#v}"
           notes="docs/release-$version.md"
           test -s "$notes"
+          release="build/release/$version"
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "GLSL Support $version" \
-            --notes-file "$notes" build/release/*.zip build/release/SHA256SUMS
+            --notes-file "$notes" "$release/GLSL-Support-OpenGL-Vulkan-$version.zip" "$release/SHA256SUMS"

@@ -6,7 +6,8 @@ $version=(Get-GlslDescriptor).'idea-plugin'.version
 $report=[IO.Path]::GetFullPath("build/reports/$version")
 $run=Join-Path $report ([Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $run | Out-Null
-$old="GLSL-Support-OpenGL-Vulkan-$PreviousVersion-windows-x86_64.zip"
+$suffix=if([version]$PreviousVersion -lt [version]'1.4.0'){'-windows-x86_64'}else{''}
+$old="GLSL-Support-OpenGL-Vulkan-$PreviousVersion$suffix.zip"
 $previous=(Resolve-Path -LiteralPath "dist/$old").Path
 if((Get-Content dist/SHA256SUMS) -notcontains "$((Get-FileHash $previous).Hash)  $old"){throw 'Previous ZIP checksum mismatch'}
 $zips=[ordered]@{baseline=$previous;candidate=(Get-GlslDistribution)}

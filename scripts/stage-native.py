@@ -1,56 +1,100 @@
-"""Recheck the native builds before adding them to the release branch."""
+"""Stage the Windows build input, combine tested libraries, or verify one stable installer."""
 import argparse
-import hashlib
-import io
 import os
+import re
 import shutil
 import subprocess
 import sys
-from zipfile import ZipFile
 
-from native_package import BASE, JAR, ROOT, TARGETS, VERSION, targeted_jar
+from native_package import (BASE, BUILD, DIST, NAME, ROOT, TARGETS, UNIVERSAL, VERSION, WINDOWS,
+                            checksum, read_package, verify_checksum, write_package)
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--verify", action="store_true", help="Validate the tagged installers without changing dist")
-verify = parser.parse_args().verify
-dist = ROOT / "dist"
-build = ROOT / "build/distributions"
-checksums = dist / "SHA256SUMS"
-ref = ("v" if verify else "release/") + VERSION
-if os.environ.get("GITHUB_REF_NAME", ref) != ref:
-    raise ValueError("Release branch or tag does not match the descriptor version")
-with ZipFile(dist / BASE.filename) as base:
-    jar = base.read(JAR)
-lines = checksums.read_text(encoding="utf-8").splitlines()
-packages = []
-verified = []
-for target in TARGETS.values():
-    package = (dist if verify or target == BASE else build) / target.filename
-    subprocess.run([sys.executable, ROOT / "scripts/check-distribution.py", package], check=True)
-    with ZipFile(package) as archive, ZipFile(io.BytesIO(archive.read(JAR))) as actual:
-        with ZipFile(io.BytesIO(targeted_jar(jar, target))) as expected:
-            if set(actual.namelist()) != set(expected.namelist()):
-                raise ValueError(f"JAR contents differ in {package}")
-            for entry in expected.namelist():
-                if actual.read(entry) != expected.read(entry):
-                    raise ValueError(f"Unexpected change to {entry} in {package}")
-    checksum = hashlib.sha256(package.read_bytes()).hexdigest() + "  " + package.name
-    if (verify or target == BASE) and [row for row in lines if row.endswith("  " + package.name)] != [checksum]:
-        raise ValueError(f"Checksum mismatch for {package.name}")
-    verified.append(checksum)
-    lines = [line for line in lines if not line.endswith("  " + package.name)]
-    lines.append(checksum)
-    if verify or target != BASE:
-        packages.append(package)
-if verify:
-    output = ROOT / "build/release"
+
+def check(path, windows_only=False):
+    subprocess.run([sys.executable, ROOT / "scripts/check-distribution.py", path,
+                    *(["--windows-only"] if windows_only else [])], check=True)
+
+
+def version_files():
+    return {p.name for p in DIST.glob(f"{NAME}-{VERSION}*.zip")
+            if p.name == UNIVERSAL or p.name.startswith(f"{NAME}-{VERSION}-")}
+
+
+def stage(package):
+    manifest = DIST / "SHA256SUMS"
+    rows = manifest.read_text(encoding="utf-8").splitlines()
+    rows = [r for r in rows if r.split()[-1:] not in ([WINDOWS], [UNIVERSAL])]
+    shutil.copyfile(package, DIST / package.name)
+    if package.name == UNIVERSAL:
+        (DIST / WINDOWS).unlink()
+    manifest.write_text("\n".join(rows + [checksum(package)]) + "\n", encoding="utf-8", newline="\n")
+    verify_checksum(DIST / package.name)
+
+
+def assemble(seed, inputs, output):
+    verify_checksum(seed)
+    check(seed, windows_only=True)
+    files = read_package(seed)
+    seed_hash = checksum(seed)
+    for key, target in TARGETS.items():
+        if target == BASE:
+            continue
+        binary = inputs / f"native-{key}" / target.library
+        proof = (binary.parent / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+        if proof != [seed_hash, checksum(binary)]:
+            raise ValueError(f"Wrong Windows input or native checksum for {key}")
+        files[target.entry] = binary.read_bytes()
+    write_package(output, files, TARGETS.values())
+    check(output)
+    if read_package(output) != files:
+        raise ValueError("Universal installer differs from the tested inputs")
+    print(checksum(output))
+
+
+def verify():
+    package = DIST / UNIVERSAL
+    if version_files() != {UNIVERSAL}:
+        raise ValueError(f"Expected only {UNIVERSAL} for this release")
+    verify_checksum(package)
+    rows = (DIST / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    if any(f"  {NAME}-{VERSION}-" in row for row in rows):
+        raise ValueError("Unexpected platform-specific checksum")
+    check(package)
+    output = ROOT / "build/release" / VERSION
     output.mkdir(parents=True, exist_ok=True)
-    if set(output.glob("*.zip")) - {output / p.name for p in packages}:
-        raise ValueError("Unexpected installer in the publication directory")
-    for package in packages:
-        shutil.copyfile(package, output / package.name)
-    (output / "SHA256SUMS").write_text("\n".join(verified) + "\n", encoding="utf-8", newline="\n")
-else:
-    for package in packages:
-        shutil.copyfile(package, dist / package.name)
-    checksums.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    if set(output.iterdir()) - {output / UNIVERSAL, output / "SHA256SUMS"}:
+        raise ValueError("Unexpected asset in the release directory")
+    shutil.copyfile(package, output / UNIVERSAL)
+    (output / "SHA256SUMS").write_text(checksum(package) + "\n", encoding="utf-8", newline="\n")
+    verify_checksum(output / UNIVERSAL)
+    print(checksum(package))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--seed", action="store_true", help="Stage the tested Windows input on a release branch")
+    mode.add_argument("--verify", action="store_true", help="Prepare the stable ZIP and checksum for publication")
+    args = parser.parse_args()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", VERSION):
+        raise ValueError("Only stable versions can be staged or published")
+    ref = os.environ.get("GITHUB_REF")
+    if ref and ref not in ({"refs/heads/main", f"refs/tags/v{VERSION}"} if args.verify
+                           else {f"refs/heads/release/{VERSION}"}):
+        raise ValueError("Release branch or tag does not match the descriptor version")
+    if args.verify:
+        verify()
+    elif args.seed:
+        if version_files() - {WINDOWS}:
+            raise ValueError("An installer already exists for this version")
+        check(BUILD / WINDOWS, windows_only=True)
+        stage(BUILD / WINDOWS)
+    else:
+        if version_files() != {WINDOWS}:
+            raise ValueError("Expected only the Windows build input on the release branch")
+        assemble(DIST / WINDOWS, BUILD, BUILD / UNIVERSAL)
+        stage(BUILD / UNIVERSAL)
+
+
+if __name__ == "__main__":
+    main()

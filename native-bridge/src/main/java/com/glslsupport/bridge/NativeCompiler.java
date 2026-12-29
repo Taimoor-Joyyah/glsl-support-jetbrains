@@ -139,7 +139,7 @@ public final class NativeCompiler {
             load(library);
         } catch (UnsatisfiedLinkError cause) {
             var error = new UnsatisfiedLinkError("Cannot load the GLSL compiler for " + os + " " + arch +
-                " from " + library + ". Install the package matching your IDE runtime. " + cause.getMessage());
+                " from " + library + ". Reinstall GLSL Support and check the system library dependencies. " + cause.getMessage());
             error.initCause(cause);
             throw error;
         }
@@ -151,7 +151,7 @@ public final class NativeCompiler {
         int version = abi();
         if (version != 3)
             throw new UnsatisfiedLinkError("Unsupported GLSL compiler ABI " + version +
-                " (expected 3). Reinstall the matching GLSL Support plugin and restart the IDE.");
+                " (expected 3). Reinstall GLSL Support and restart the IDE.");
         loaded = true;
     }
     public static Result compile(Request request) {

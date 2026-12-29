@@ -10,7 +10,7 @@
             <li>Set GLSL code style, complete layout qualifiers and configure shader targets, variants and pipelines.</li>
             <li>Inspect block memory layouts, browse SPIR-V alongside the source and search the OpenGL reference. Visited pages are available offline.</li>
         </ul>
-        <p>Requires IntelliJ Platform 2026.1 or later. Choose the package matching your IDE runtime.
+        <p>Requires IntelliJ Platform 2026.1 or later. One installer selects the native compiler for your IDE runtime.
         Windows x64 is fully tested. Windows ARM64, Linux x64 and ARM64, and macOS Intel and Apple Silicon are experimental.
         All shader analysis runs locally.
         AI-assisted tools were used during development.</p>
@@ -18,7 +18,7 @@
     <change-notes><![CDATA[
         <p>1.4.0</p>
         <ul>
-            <li>Experimental native packages for Windows ARM64, Linux x64 and ARM64, and macOS Intel and Apple Silicon.</li>
+            <li>One universal ZIP for Windows, Linux and macOS. Windows ARM64, Linux x64 and ARM64, and macOS Intel and Apple Silicon are experimental.</li>
             <li>Preview refactorings across guarded headers and shared shader fragments. Inline and Extract Function handle more common expressions.</li>
             <li>Hover over a macro to see its definition and expansion in the current shader context.</li>
             <li>Includes are now off by default, including on upgrade. Enable GLSL #include support under Languages &amp; Frameworks → GLSL Support → Includes. Existing paths are preserved.</li>
@@ -29,10 +29,6 @@
     <idea-version since-build="261"/>
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.lang</depends>
-    <dependencies>
-        <plugin id="com.intellij.modules.os.windows"/>
-        <plugin id="com.intellij.modules.arch.x86_64"/>
-    </dependencies>
     <depends optional="true" config-file="glsl-support-jcef.xml">com.intellij.modules.jcef</depends>
     <incompatible-with>com.glsl_analyzer.intellij</incompatible-with>
     <extensions defaultExtensionNs="com.intellij">

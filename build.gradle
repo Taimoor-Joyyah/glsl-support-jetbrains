@@ -14,7 +14,8 @@ tasks.register('checkNative', Exec) {
 windowsTask('checkLanguage', 'test-java.ps1', ['-Stage','core'])
 windowsTask('checkBridge', 'test-java.ps1', ['-Stage','bridge'])
 tasks.named('checkBridge') { dependsOn 'checkNative', 'checkLanguage' }
-windowsTask('buildPlugin', 'package.ps1', ['-WithSmoke'])
+windowsTask('buildPlugin', 'package.ps1', providers.gradleProperty('staged').isPresent() ?
+    ['-WithSmoke', '-Staged'] : ['-WithSmoke'])
 tasks.named('buildPlugin') { dependsOn 'checkNative'; group='build' }
 windowsTask('checkIde', 'matrix.ps1')
 tasks.named('checkIde') { dependsOn 'buildPlugin'; mustRunAfter 'checkBridge' }

@@ -9,7 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  platforms:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a compatible JetBrains IDE for every target
+        run: |
+          curl -fsSL --retry 3 'https://data.services.jetbrains.com/products/releases?code=IIU,CL,PCP&latest=true&type=release' -o "$RUNNER_TEMP/ides.json"
+          python3 scripts/check-ide-targets.py "$RUNNER_TEMP/ides.json"
+          python3 scripts/check-distribution.py --windows-only dist
+
   check:
+    needs: platforms
     name: ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -50,19 +63,19 @@ jobs:
         run: ctest --test-dir build/native -C Release --no-tests=error --output-on-failure
       - name: Exercise the installed ARM64 DLL without an IDE
         if: runner.os == 'Windows'
-        run: python scripts/test-native-package.py windows-arm64 build/native/Release --base dist
+        run: python scripts/test-native-package.py windows-arm64 build/native/Release --stage
       - name: Exercise the installed shared library without an IDE
         if: runner.os != 'Windows'
-        run: python3 scripts/test-native-package.py ${{ matrix.target }} build/native --base dist
+        run: python3 scripts/test-native-package.py ${{ matrix.target }} build/native --stage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.target }}
-          path: build/distributions/*.zip
+          path: build/distributions/${{ matrix.target }}/
           if-no-files-found: error
           retention-days: 14
 
   stage:
-    name: Stage verified packages on the release branch
+    name: Assemble one universal installer on the release branch
     needs: check
     if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-24.04
@@ -75,7 +88,6 @@ jobs:
         with:
           pattern: native-*
           path: build/distributions
-          merge-multiple: true
       - name: Verify archive contents and stage on the source branch only
         run: |
           python3 scripts/stage-native.py
@@ -83,6 +95,6 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- dist/
           if ! git diff --cached --quiet; then
-            git commit -m "Stage tested native installers for ${GITHUB_REF_NAME#release/}"
+            git commit -m "Stage the universal installer for ${GITHUB_REF_NAME#release/}"
             git push origin "HEAD:$GITHUB_REF"
           fi

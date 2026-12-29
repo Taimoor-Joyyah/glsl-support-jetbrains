@@ -16,8 +16,6 @@ foreach($hostPath in $hosts){
         throw "This release requires a Windows x64 test host: $hostPath"
     }
 }
-# The offline verifier has no synthetic OS/CPU plugin descriptors. The host launch records,
-# native PE header, package constraints and actual installed IDEs establish these two constraints.
 $privateHome=[IO.Path]::GetFullPath('build/verifier-home')
 $reports=[IO.Path]::GetFullPath('build/verification')
 New-Item -Type Directory -Force $reports,$privateHome | Out-Null
@@ -32,7 +30,7 @@ $candidate=Join-Path $inputDir $filename
 $digest=(Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
 "$digest  $filename" | Set-Content -Encoding utf8NoBOM (Join-Path $inputDir 'SHA256SUMS')
 $log=Join-Path $verdicts 'verifier.log'
-& java -Xmx2500m "-Duser.home=$privateHome" -jar $tool check-plugin $candidate @hosts -offline -ignore-os-arch -verification-reports-dir $ideReports -team-city 2>&1 | Tee-Object -FilePath $log
+& java -Xmx2500m "-Duser.home=$privateHome" -jar $tool check-plugin $candidate @hosts -offline -verification-reports-dir $ideReports -team-city 2>&1 | Tee-Object -FilePath $log
 if($LASTEXITCODE){exit $LASTEXITCODE}
 if(Select-String -Quiet -LiteralPath $log -Pattern 'Plugin is invalid|Scheduled verifications \(0\)|##teamcity\[testFailed'){throw "Verifier reported a failure in $log"}
 $problems=Get-ChildItem $ideReports -Recurse -File -Filter 'compatibility-problems.txt'|Where-Object Length -gt 0

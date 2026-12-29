@@ -1,10 +1,11 @@
 function Get-GlslDescriptor {
     [xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../intellij-plugin/src/main/resources/META-INF/plugin.xml'))
 }
-function Get-GlslDistribution {
+function Get-GlslDistribution([switch]$WindowsOnly) {
     $plugin=(Get-GlslDescriptor).'idea-plugin'
     $name=($plugin.name -replace '[^A-Za-z0-9.-]+','-').Trim('-')
-    [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../build/distributions/$name-$($plugin.version)-windows-x86_64.zip"))
+    $suffix=if($WindowsOnly -or $plugin.version -match '-'){ '-windows-x86_64' }else{ '' }
+    [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../build/distributions/$name-$($plugin.version)$suffix.zip"))
 }
 function Get-GlslPython {
     if ($env:GLSL_PYTHON) { return $env:GLSL_PYTHON }

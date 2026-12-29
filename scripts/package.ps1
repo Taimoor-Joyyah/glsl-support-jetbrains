@@ -1,4 +1,4 @@
-param([string]$IdeHome=$env:GLSL_IDE_HOME,[switch]$WithSmoke)
+param([string]$IdeHome=$env:GLSL_IDE_HOME,[switch]$WithSmoke,[switch]$WindowsOnly,[switch]$Staged)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 . "$PSScriptRoot/distribution.ps1"
@@ -21,17 +21,24 @@ if($LASTEXITCODE){exit $LASTEXITCODE}
 $jarResources=foreach($item in Get-ChildItem -LiteralPath $pluginResources){
     if($item.Name -ne 'reference_pages'){'-C';$pluginResources;$item.Name}
 }
-& jar --create --file "$lib/glsl-support.jar" -C $classes com @jarResources -C language-core/src/main/resources . -C "$classes/generated" reference
+& jar --create --date=2000-01-01T00:00:00Z --file "$lib/glsl-support.jar" -C $classes com @jarResources -C language-core/src/main/resources . -C "$classes/generated" reference
 if($LASTEXITCODE){exit $LASTEXITCODE}
 Copy-Item -LiteralPath 'build/compiler/glsl_support.dll' -Destination "$lib/native/win-x64/" -Force
 New-Item -Type Directory -Force "$pluginDir/licenses" | Out-Null
 Copy-Item -Path 'licenses/*' -Destination "$pluginDir/licenses" -Force
 $license=Get-ChildItem -File -LiteralPath . | Where-Object {$_.Name -in 'LICENSE','LICENSE.txt','LICENSE.md'} | Select-Object -First 1
 if($license){Copy-Item -LiteralPath $license.FullName -Destination "$pluginDir/LICENSE"}
-$zip=Get-GlslDistribution
-$tempZip="$zip.$([Guid]::NewGuid().ToString('N')).tmp"
-[IO.Compression.ZipFile]::CreateFromDirectory([IO.Path]::GetFullPath($stage),$tempZip)
-[IO.File]::Move($tempZip,$zip,$true)
+$zip=Get-GlslDistribution -WindowsOnly:$WindowsOnly
+if($Staged){
+    if($WindowsOnly -or (Get-GlslDescriptor).'idea-plugin'.version -match '-'){throw 'Only stable universal builds can be staged'}
+    & (Get-GlslPython) scripts/check-distribution.py dist
+    if($LASTEXITCODE){exit $LASTEXITCODE}
+    # Exercise the exact CI archive, including the Windows DLL linked for the release branch.
+    Copy-Item -LiteralPath (Join-Path 'dist' ([IO.Path]::GetFileName($zip))) -Destination $zip -Force
+}else{
+    & (Get-GlslPython) scripts/native_package.py $stage $zip
+    if($LASTEXITCODE){exit $LASTEXITCODE}
+}
 if($WithSmoke){
     $testClasses="$classes/smoke";$testLib="build/test-plugin/GLSLSupportTests/lib"
     New-Item -Type Directory -Force $testClasses,$testLib | Out-Null

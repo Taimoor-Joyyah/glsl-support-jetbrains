@@ -1,5 +1,7 @@
-import com.glslsupport.bridge.NativeCompiler;
+package com.glslsupport.bridge;
+
 import com.glslsupport.lang.*;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -8,6 +10,9 @@ import java.util.Map;
 public class PackagedCheck {
     public static void main(String[] args) throws Exception {
         var jar = Path.of(NativeCompiler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        var library = NativeCompiler.bundledPath(System.getProperty("os.name"), System.getProperty("os.arch"));
+        if (args.length != 1 || !Files.isSameFile(jar.resolveSibling(library), Path.of(args[0])))
+            throw new AssertionError("IDE runtime selected " + library + ", expected " + List.of(args));
         NativeCompiler.loadBundled(jar);
         int operations = 0;
         String prefix = System.getProperty("os.name").startsWith("Windows") ? "C:/" : "/";
