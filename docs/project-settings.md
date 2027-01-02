@@ -1,8 +1,39 @@
 # Project settings and pipelines
 
+## GLSL Support pages in 1.5
+
+Open **Settings → Languages & Frameworks → GLSL Support**. Expand the group or follow a link on the main page. The five pages appear in this order.
+
+| Page | What to configure |
+| --- | --- |
+| **Editor** | Compiler diagnostics and delay, completion, hints, highlighting, folding, formatting and the prefix for ignored unused names. |
+| **Targets** | The default API, the fallback shader stage and target overrides for files and folders. |
+| **Includes** | Enable header lookup and arrange search directories in priority order. |
+| **Stage Macros** | Associate a macro name with a shader stage for automatic stage detection. |
+| **Pipelines** | Assign shaders and variants to stages and override definitions for one pipeline. |
+
+**Reset** restores the current page. **Apply** checks pending changes together, including stage macros used by pipelines. **Cancel** discards unapplied changes.
+
+On **Editor**, turn off automatic parentheses to insert only the completed function name, or limit parameter hints to literal arguments. You can dim inactive branches and unreachable statements independently. You can also disable folding for conditional regions or multiline comments while keeping function folding. To exempt unused locals and input parameters whose names start with a particular prefix, enter an identifier prefix such as `unused_`. An empty prefix exempts nothing.
+
+Use **Configure GLSL inspection severity and scope…** to open **Editor → Inspections → GLSL**. Inspection profiles control the 26 rules individually. Turning off compiler diagnostics leaves local inspections available. See the [inspection catalog](plan-1.5.md#inspection-catalog) for defaults, examples and fixes.
+
+## GLSL code style in 1.5
+
+Open **Settings → Editor → Code Style → GLSL**. The preview tracks your changes before you click **Apply**, even when editor formatting is disabled. Use **Reset** to restore the saved values or **Cancel** to discard changes. Choose the project scheme to share the style with the team or use your IDE scheme for a personal preference. These controls also apply to **Reformat Code** on a selection. The switches for enabling file, selection and on-type formatting remain on **GLSL Support → Editor**.
+
+| Page | Examples |
+| --- | --- |
+| Tabs and Indents | Set tab width, indent size and continuation indent independently. A fresh scheme uses four columns for a wrapped argument. A closing parenthesis on its own line aligns with the line that opened the list. |
+| Spaces | Set spaces around operator families, commas, semicolons in loop headers and ternary punctuation. Configure parentheses for declarations, calls and control statements separately. Adjust inner spaces for calls, declarations, groups and indices. The formatter retains separators needed to keep tokens distinct. |
+| Wrapping and Braces | Choose brace placement independently for functions, structs and interface blocks, and control statements. Keep braces on the same line, use a new line, shift the brace or shift both brace and body. The wrapped-header option moves the brace when a function or control header spans lines. Set placement of `else` and the `while` of a `do` loop. Configure switch labels and alignment of wrapped parameters and arguments. |
+| Blank Lines | Limit blank lines in declarations and code separately. |
+
+For **Allman**, choose **Next line** in all three brace groups. For a **K&R** layout, start function braces on a new line, keep control braces at the end of the line and leave `else` beside the closing brace. For **Stroustrup**, also move `else` to a new line. The formatter preserves existing parameter and argument line breaks. Alignment uses the first argument on the opening line when present, otherwise the continuation indent applies.
+
 ## Includes
 
-GLSL `#include` is optional. In 1.4.0 it starts **off** in a new project, on upgrade from 1.3.1 and when importing GLSL Analyzer settings. To use headers, select **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support**. Add any directories you need in search order and click **Apply**. The change takes effect immediately in this project. **Cancel** discards the pending edits.
+GLSL `#include` is optional. In 1.4.0 it starts **off** in a new project, on upgrade from 1.3.1 and when importing older project settings. To use headers, select **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support**. Add any directories you need in search order and click **Apply**. The change takes effect immediately in this project. **Cancel** discards the pending edits.
 
 | Directive | Search order when enabled |
 | --- | --- |
@@ -15,7 +46,7 @@ When disabled, the plugin keeps your directory list and suspends header context 
 
 ## Project file
 
-Use **View → Tool Windows → GLSL Pipelines**, or the **Pipelines** tab under GLSL Support settings. Add a named graphics, compute, mesh, ray-tracing, or custom pipeline. Assign shader files to its stages by browsing or typing a project path. Empty stage slots are optional. The variant column accepts a variant name or ID. The definitions table completes macro names from the assigned shaders, their headers, and their variants. Use **Save** in the tool window, **Apply** in Settings, or **Validate** to save and link the selected pipeline. On the Targets tab, choosing a shader suggests an API using the path settings, stage and source. Both OpenGL and Vulkan accept common extensions such as `.vert`. You can override the suggestion.
+Use **View → Tool Windows → GLSL Pipelines**, or **Settings → Languages & Frameworks → GLSL Support → Pipelines**. Add a named graphics, compute, mesh, ray-tracing, or custom pipeline. Assign shader files to its stages by browsing or typing a project path. Empty stage slots are optional. The variant column accepts a variant name or ID. The definitions table completes macro names from the assigned shaders, their headers, and their variants. Use **Save** in the tool window, **Apply** in Settings, or **Validate** to save and link the selected pipeline. On **Targets**, choosing a shader suggests an API using the path settings, stage and source. Both OpenGL and Vulkan accept common extensions such as `.vert`. You can override the suggestion.
 
 The project file is `.idea/glslSupport.xml`. Copy the example into that location or merge its `GlslSupport` component into the existing file. Close the project before editing externally so a running IDE cannot overwrite unsaved settings. The example is exercised by the installed-plugin test. [Complete project XML example](../test-data/editor/glslSupport.xml)
 
@@ -29,6 +60,7 @@ The project file is `.idea/glslSupport.xml`. Copy the example into that location
 | `pipelineDefinitions` | Give each pipeline a unique name. Type is `Graphics`, `Compute`, `Mesh`, `Ray tracing`, or `Custom`. Target `-1` uses stage targets, which must agree when linked. A pipeline target overrides all stage targets. |
 | `stages`, `definitions` | Bind a file and optional variant to a stage. An omitted stage uses the file configuration. An omitted variant uses the active variant. Pipeline macros override the same names in stage variants for this link. |
 | `validationDelaySeconds` | Use `0` to validate after each edit, or `5` through `10` for a delay. The default is `6`. |
+| Editor preferences in 1.5 | `insertParentheses`, `dimInactive`, `dimUnreachable`, `foldDirectives` and `foldComments` default to true. `literalHintsOnly` defaults to false. `ignoredUnusedPrefix` defaults to an empty string. |
 | Editor switches | Boolean options `diagnostics`, `builtins`, `semantic`, `colors`, `inlays`, `signatures`, `format`, `range`, and `onType` default to true. Set `imported` to true for an explicitly authored configuration that has already accounted for legacy settings. |
 
 Stage names are `VERTEX`, `TESS_CONTROL`, `TESS_EVAL`, `GEOMETRY`, `FRAGMENT`, `COMPUTE`, `TASK`, `MESH`, `RAYGEN`, `INTERSECTION`, `ANY_HIT`, `CLOSEST_HIT`, `MISS`, and `CALLABLE`.

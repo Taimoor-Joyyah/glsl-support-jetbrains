@@ -26,17 +26,20 @@ If a CLion patch update creates a new test profile, set `GLSL_CLION_TEST_BUILD` 
 
 ## Release regression tests
 
-For the 1.4 clean install and upgrade checks, use the baseline IDEA SDK after building the ZIP with the smoke plugin. The upgrade check verifies the previous installer checksum and opens a disposable Unicode-path project in three separate IDE processes. It checks 1.3.1, the first launch of 1.4 and the next launch after opting in.
+Use the baseline IDEA SDK after building the development ZIP with the smoke plugin. Each upgrade check verifies the previous installer checksum and opens a disposable Unicode-path project in three separate IDE processes.
+
+For 1.5, run `-InspectionUpgrade`. It opens the shipped 1.4.0 plugin with the combined GLSL inspection disabled at warning severity. The next launch must preserve that setting on all five successors, leave new rules independent and retain the explicit include preference. The restart also verifies all seven editor preferences. Use `-Upgrade` for the separate 1.3.1 include migration check.
 
 ```powershell
 .\scripts\ide-test.ps1 -IdeHome $env:GLSL_IDE_HOME -Fresh
+.\scripts\ide-test.ps1 -IdeHome $env:GLSL_IDE_HOME -InspectionUpgrade
 .\scripts\ide-test.ps1 -IdeHome $env:GLSL_IDE_HOME -Upgrade
 .\scripts\compare-releases.ps1
 ```
 
 The comparison uses the previous release's benchmark source and installer alongside the new ones. It runs five JVMs per version, alternating the order, and writes the measurements and medians to `build/reports/<version>/comparison.json`. Run it while other tests are idle.
 
-For the optional OpenGL Engine regression, pass the checkout root as `-ShaderProject` to the baseline IDEA test. The script copies shader sources, rendering fixtures and GLSL project settings to a disposable test project. It checks Rename on the Camera block instance, Inline and Extract on the cubemap shader, macro hover on the geometry pass and the saved pipelines. The checkout stays untouched.
+For the optional OpenGL Engine regression, pass the checkout root as `-ShaderProject` to the baseline IDEA test. The script copies shader sources, rendering fixtures and GLSL project settings to a disposable project. The [inspection test](../intellij-plugin/src/ideTest/java/com/glslsupport/tests/EngineInspections.java) adds paired good and suspicious expressions to in-memory requests. It compares existing findings, checks new IDs in active and inactive branches, compiles standalone variants and links pipelines. It expects the three mesh modes, two depth modes and three tone mappers. The same test formats each copied shader and header in memory under 11 styles. Each style must preserve every token except whitespace, including comments and directives. Formatting the result a second time must leave it unchanged. The IDE also checks Rename on the Camera block instance, Inline and Extract on the cubemap shader and macro hover on the geometry pass. The checkout stays untouched.
 
 ```powershell
 .\scripts\ide-test.ps1 -IdeHome $env:GLSL_IDE_HOME -ShaderProject $env:GLSL_ENGINE_PROJECT
@@ -82,6 +85,8 @@ The maintained XHTML, styles and rendering assets are under `intellij-plugin/src
 The MathJax loader in `reference_pages/mathjax/MathJax.js` preserves the Khronos edition's script URL. It loads only local TeX, MathML, SVG and New Computer Modern font components. Check the runtime and font archive pins together when upgrading. The offline test verifies each equation independently, including pages that mix prefixed and unprefixed MathML.
 
 ## Publishing a release
+
+For each stable feature release, including 1.5, 1.6 and subsequent milestones, refresh [overview.md](../overview.md) against the verified installer and release notes. Keep it ready to paste into the JetBrains Marketplace description as a raw HTML fragment. Check feature names, defaults, platform coverage, download behavior, privacy and the AI disclosure. Exclude planned and beta-only features. Recheck the file after publication and revise it for patches that change a public claim.
 
 1. Prepare `docs/release-<version>.md` and update the README download link and platform coverage. Confirm the verified installer hash matches the staged one. Run `python scripts/stage-native.py --verify` to produce a release directory containing exactly the universal ZIP and a one-line `SHA256SUMS` in `build/release/<version>/`. The manifest in `dist/` retains earlier releases.
 2. Commit the scoped changes and fast-forward `main`. On installer changes, the [publication workflow](../.github/workflows/publish.yml) verifies metadata, hashes and IDE availability, then runs the same ZIP on each matching OS and CPU using a command-line JVM. Wait for those checks to pass. Push only the approved stable tag, for example `v1.5.0`. The tag reruns the checks and can publish only from a commit on `main`. Download both GitHub assets and verify the ZIP against the local SHA-256.

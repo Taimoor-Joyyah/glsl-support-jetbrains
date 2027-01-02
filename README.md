@@ -1,10 +1,10 @@
 # GLSL Support (OpenGL/Vulkan)
 
-Edit OpenGL and Vulkan shaders in **JetBrains IDEs 2026.1 and later**. The plugin runs glslang and SPIRV-Tools locally. Shader editing, compilation, navigation and refactoring work without an LSP server or LSP4IJ.
+Write, navigate and refactor OpenGL and Vulkan shaders in **JetBrains IDEs 2026.1 and later**. GLSL Support bundles glslang and SPIRV-Tools for local compilation, pipeline validation and SPIR-V inspection.
 
 ## Installation
 
-[**Download GLSL Support 1.4.0 — universal ZIP**](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/releases/download/v1.4.0/GLSL-Support-OpenGL-Vulkan-1.4.0.zip) · [SHA-256](dist/SHA256SUMS) · [Release notes and tests](docs/release-1.4.0.md)
+[**Download GLSL Support 1.5.0 — universal ZIP**](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/releases/download/v1.5.0/GLSL-Support-OpenGL-Vulkan-1.5.0.zip) · [SHA-256](dist/SHA256SUMS) · [Release notes and tests](docs/release-1.5.0.md)
 
 Choose **Settings → Plugins → ⚙ → Install Plugin from Disk**, select the ZIP without unpacking it and restart. The same installer works on all six targets. The plugin selects the native compiler for the operating system and CPU of the running IDE. For example, an Intel IDE running on Apple Silicon loads the Intel library.
 
@@ -15,14 +15,18 @@ Choose **Settings → Plugins → ⚙ → Install Plugin from Disk**, select the
 
 Linux requires glibc and the system C++ runtime. Both macOS libraries use ad hoc signatures and have no Apple notarization.
 
-**Upgrading to 1.4.0?** GLSL `#include` support starts off in new projects and on upgrade from 1.3.1, including projects with existing search paths. Turn on **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support** and click **Apply**. Your saved directories stay in place. An active include also offers **Open Include Settings** from **Alt+Enter**. [How header search works](docs/project-settings.md#includes)
+**Upgrading from 1.4?** The five original inspections inherit the settings of the former combined inspection, including disabled checks, severity and project scopes. Existing include preferences carry over. Open **Editor → Inspections → GLSL** to customize all 26 rules. New profiles enable 22.
+
+**Using headers?** GLSL `#include` support starts off in new projects and on upgrade from 1.3.1, including projects with existing search paths. Turn on **Settings → Languages & Frameworks → GLSL Support → Includes → Enable GLSL #include support** and click **Apply**. Your saved directories stay in place. An active include also offers **Open Include Settings** from **Alt+Enter**. [How header search works](docs/project-settings.md#includes)
 
 ## Working with shaders
 
 | Task | Where to find it |
 | --- | --- |
 | Find a declaration, include, or usage | Use Go to Declaration, Find Usages, Call Hierarchy and Search Everywhere. Rename updates resolved project usages, including closed files. |
-| Edit and format | Complete GLSL built-ins, layout qualifiers and struct fields. Set indentation and spacing under **Editor → Code Style → GLSL** and token colors under **Editor → Color Scheme → GLSL**. |
+| Inspect and repair | Use **Alt+Enter** to preview available fixes, compare macro definitions and navigate to related declarations. The [inspection catalog](docs/plan-1.5.md#inspection-catalog) includes examples and explains when a fix is safe. |
+| Customize the editor | Start at **Languages & Frameworks → GLSL Support → Editor** for completion, hints, dimming, folding and unused names. [GLSL settings pages](docs/project-settings.md#glsl-support-pages-in-15) |
+| Edit and format | Complete GLSL built-ins, layout qualifiers and struct fields. Preview brace placement, indentation, alignment, blank lines and spacing under **[Editor → Code Style → GLSL](docs/project-settings.md#glsl-code-style-in-15)** and token colors under **Editor → Color Scheme → GLSL**. |
 | Validate unsaved code | glslang reports errors and warnings for the selected stage and target, including invalid vector swizzles. The default delay is six seconds after the last edit. Choose immediate validation or a five- to ten-second delay in GLSL Support settings. |
 | Configure compilation | **Languages & Frameworks → GLSL Support** manages target overrides, includes and ordered macros. **Shader Variants** selects the active stage, profile and definitions. New variants default to the core profile. |
 | Choose an editing context | Click the GLSL status-bar selector. **Auto** uses a unique matching pipeline stage for a shader or shared header. Choose a stage explicitly when a file belongs to several pipelines. |
