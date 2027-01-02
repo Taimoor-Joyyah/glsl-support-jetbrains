@@ -23,4 +23,16 @@ The five original checks inherit the previous combined inspection's enablement, 
 
 Windows x64 is fully tested in the IDE. Windows ARM64, Linux x64 and ARM64, macOS Intel and Apple Silicon remain experimental with command-line coverage. Linux requires glibc and the system C++ runtime. The macOS libraries use ad hoc signatures without Developer ID signing or Apple notarization.
 
-[Inspection catalog](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/blob/v1.5.0/docs/plan-1.5.md#inspection-catalog) · [Code style guide](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/blob/v1.5.0/docs/project-settings.md#glsl-code-style-in-15)
+## Release checks
+
+- Windows x64 passed all 16 native tests and 391 Java tests, including 309 language tests and 82 bridge tests.
+- Installed plugin tests and JetBrains Plugin Verifier passed on IntelliJ IDEA 261.24374.151 and 263.7307.200, PyCharm 262.10315.174 and CLion 263.9005.122. The graphical CLion test changed the live preview three times without applying the scheme. Upgrade and restart tests passed from 1.4.0 and 1.3.1.
+- The offline browser rendered 544 pages and 859 equations with no external requests. All 499 original Khronos pages matched byte for byte.
+- A disposable OpenGL Engine project passed 340 inspection cases across 120 compiler requests and 715 formatting comparisons across 65 files. All 53 pipelines linked before and after a rename across 29 files. One undo restored the project.
+- The [native checks](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/actions/runs/53333450302) passed on all five experimental targets. Each ran 16 native tests, 82 Java bridge tests and 240 compiler operations on its own OS and CPU.
+
+[SHA-256 file](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/releases/download/v1.5.0/SHA256SUMS) for the 14,199,086-byte universal ZIP
+
+`c6717c7cc879f549fc66423e7482b90a936d2fe6b533b854816e143f05b8db58`
+
+[Inspection catalog](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/blob/v1.5.0/docs/plan-1.5.md#inspection-catalog) · [Code style guide](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/blob/v1.5.0/docs/project-settings.md#glsl-code-style-in-15) · [Build and test instructions](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/blob/v1.5.0/docs/releasing.md)

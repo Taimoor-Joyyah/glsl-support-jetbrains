@@ -46,7 +46,7 @@ Keep the IntelliJ Platform 261+ and Java 21 bytecode baseline. Preserve the loca
 
 ## 1.4.0 — Optional includes, reliable editing and universal installer
 
-Version 1.4.0 shipped on 30 December 2026 after the [Windows x64 beta](beta-1.4.md) and developer approval. The universal installer includes native libraries for five additional platforms. See the [release record](release-1.4.0.md) for results and limitations. The next stage is 1.5.0, starting with a Windows x64 beta.
+Version 1.4.0 shipped on 30 December 2026 after the [Windows x64 beta](beta-1.4.md) and developer approval. The universal installer includes native libraries for five additional platforms. See the [release record](release-1.4.0.md) for results and limitations.
 
 ### Project setting
 
@@ -134,6 +134,8 @@ Repeat these checks after release approval for 1.4.0 and every subsequent versio
 - [x] **Record one result per platform.** State whether the binary was built, inspected, loaded and exercised. Give the reason for each missing check, distinguish emulated runs from native runs, and record the universal archive checksum. Remove unsupported targets from the build and verification matrix before packaging. Keep the five ports labeled experimental.
 
 ## 1.5.0 — Inspections and Alt+Enter
+
+**2 January 2027.** The [1.5.0 release](release-1.5.0.md) follows the [Windows x64 beta](beta-1.5.md). It includes all 26 inspections, a live code style preview and the fix for [issue #1](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/issues/1). The [universal installer](https://github.com/Taimoor-Joyyah/glsl-support-jetbrains/releases/tag/v1.5.0) passed installed tests and Plugin Verifier on all four Windows IDE builds. The other five platforms remain experimental. The next planned release is [1.6.0](plan-1.6.md).
 
 The [detailed 1.5 plan](plan-1.5.md) defines **26 independent inspections** under **Editor → Inspections → GLSL**. Five replace `GlslSupportAnalysis`, three cover the original numeric cases and 18 extend the scope using shader examples. Enable 22 in a fresh profile. Leave unused parameters, likely macro typos, assignments in conditions and possible derivative divergence opt-in.
 

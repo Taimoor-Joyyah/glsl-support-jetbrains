@@ -37,6 +37,9 @@ The [GLSL Support settings](project-settings.md#glsl-support-pages-in-15) open o
 - [x] Test whole files, selections starting inside lists, nested calls and indices, comments, tabs, switch labels, loop headers, independent brace placement, explicit spacing and blank lines.
 - [x] Reformat twice and compare every non-whitespace token under 11 configurations across the 65-file engine sample. Link formatted shaders for each of the five brace placements under OpenGL and Vulkan 1.1.
 - [x] Open the real code style panel, format a selection and a file through the IDE, change the scheme and restore it.
+- [x] Change the visible **Indent** field from 3 to 2, then 6, then back to 3 without applying the scheme. Check the updated preview after each change and confirm that the saved settings stay intact.
+
+**Live preview.** The IDE reads the temporary sample file after formatting. Editing the displayed document alone left the sample unchanged, so the panel restored its old text. The formatter now applies the pending settings to the sample file in memory. The [preview regression](../intellij-plugin/src/ideTest/java/com/glslsupport/tests/CodeStylePreview.java) also checks brace placement, spacing and blank lines with editor formatting disabled and an older sample still on screen.
 
 ## Evidence from real shaders
 
@@ -151,13 +154,25 @@ Attach actions to a **fresh existing compiler diagnostic** when its token, locat
 
 ## Implementation order
 
-**Implementation status · Windows x64 beta 3.** All 26 IDs have [IDE registrations](../intellij-plugin/src/main/resources/META-INF/plugin.xml) and individual descriptions. A new profile enables 22. The five original tools inherit settings from the former combined inspection unless an individual setting already exists. The editor uses one cached analysis per file and context. Developers can suppress individual statements and directives or remove the suppression. Compiler messages remain visible.
+**Implementation status · [1.5.0](release-1.5.0.md).** All 26 IDs have [IDE registrations](../intellij-plugin/src/main/resources/META-INF/plugin.xml) and individual descriptions. A new profile enables 22. The five original tools inherit settings from the former combined inspection unless an individual setting already exists. The editor uses one cached analysis per file and context. Developers can suppress individual statements and directives or remove the suppression. Compiler messages remain visible.
 
 The [per-rule matrix](../language-core/src/test/java/com/glslsupport/lang/InspectionMatrixTest.java) checks all 26 rules against paired examples, incomplete input, LF and CRLF, Unicode paths, exact highlights, expected edit counts and suppression round trips. It also checks inactive and uncertain branches for statement and directive rules. Missing version applies to the whole translation unit. The [inspection tests](../language-core/src/test/java/com/glslsupport/lang/InspectionTest.java) and [shader scenarios](../language-core/src/test/java/com/glslsupport/lang/ShaderInspectionTest.java) check ranges, bindings, macros, partial input and context isolation. The implementation only reports cases it can establish from local expressions, types and control flow. It cannot generally prove arbitrary vector expressions, runtime bounds or uniform control flow. [Repair tests](../language-core/src/test/java/com/glslsupport/lang/InspectionRepairsTest.java) cover competing choices and cases where a fix must be withheld. [Compiler tests](../native-bridge/src/test/java/com/glslsupport/bridge/InspectionContextTest.java) exercise OpenGL and Vulkan. [IDE tests](../intellij-plugin/src/ideTest/java/com/glslsupport/tests/EditorUpgrade.java) cover profiles, settings, previews, undo, redo, compiler selectors and header repairs.
 
 **Repairs.** The editor can preview a guarded header, correct an include path or add a header for an unresolved helper. Native checks verify proposed code edits in the affected variants and pipelines. When multiple directories are writable, the developer selects a destination in lookup order. The plugin checks again for collisions, including higher-priority headers outside the IDE cache. When validation fails, the plugin compares the result with the original compiler errors, names the affected context and leaves the files unchanged. When Inspect Code selects repeated macros, the [batch fix](../intellij-plugin/src/main/java/com/glslsupport/ide/MacroCleanup.java) rechecks adjacency from bottom to top and presents one preview per file. The tests cover duplicate selections, protected files, a nested dependency changing after preview, conflicting new files, line preservation and undo.
 
 **Regression evidence.** The Windows x64 build reproduced the three findings in the original 65-file snapshot. The 2 January checkout no longer contained the unused local in `SSAOPass.frag`. Running 1.4.0 and the candidate on that same checkout produced exactly the two `OITPass.vert` shadowing findings, with the same locations and contexts. All 67 standalone stage configurations, 17 shared files and 53 pipelines passed native checks. The [engine regression](../intellij-plugin/src/ideTest/java/com/glslsupport/tests/EngineInspections.java) added one helper in memory with paired correct and incorrect `clamp`, `smoothstep`, `normalize` and integer division expressions, swapping the active and inactive branches. All 340 cases produced the expected IDs or no new findings across 67 standalone and 103 pipeline stage configurations, including mesh variants 1–3, depth modes 0 and 1 and tone mappers 1–3. The 67 modified standalone stages compiled and all 53 modified pipelines linked. The original shaders and project configuration were read only.
+
+**Release performance · 2 January 2027.** The [comparison](../scripts/compare-releases.ps1) alternated five fresh JVMs per version on the same Windows x64 machine, with the IDE and verifier tests finished. The table shows the median across runs. Indexing the 257-file sample took 37.5 ms longer in 1.5.0. Inspection time, completion latency and the time to process a header edit fell. These figures describe this workload outside the IDE.
+
+| Workload | 1.4.0 | 1.5.0 |
+| --- | ---: | ---: |
+| Source indexing | 269.92 ms | 307.42 ms |
+| Completion p95 | 53.8 μs | 28.6 μs |
+| Warm inspection of 256 locals | 0.523 ms | 0.455 ms |
+| Single-header sweep across 64 shaders | 14.95 ms | 14.10 ms |
+| Peak Java process working set | 202.9 MiB | 188.1 MiB |
+
+The median cached inspection query took 0.4 μs in 1.5.0. In the graphical CLion rerun, the diagnostic cleared in 718 ms and returned in 6,683 ms with a six-second delay. With validation after each edit, it cleared in 710 ms and returned in 712 ms.
 
 **Beta 3 performance · 2 January 2027.** Five alternating fresh JVMs per build ran while the offline verifier was active. The median short inspection run increased by 0.259 ms (28.6%). A longer comparison measured the last 1,000 of 1,871 uncached passes in each JVM. The original test shader omits `#version`, so beta 3 reports that additional finding alongside the same 128 unused locals. A second run added `#version 460 core` to both inputs and checked that both builds returned 128 findings per pass. Neither longer run reproduced the short-run slowdown. The timings describe these fixtures on this machine.
 
