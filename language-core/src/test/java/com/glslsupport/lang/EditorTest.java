@@ -31,6 +31,7 @@ class EditorTest {
     @Test
     void localInspectionsRespectScopesMembersAndInactiveCode() {
         String source = """
+            #version 460 core
             #include "other.glslh"
             struct Surface { float tint; };
             #if 0
@@ -162,7 +163,7 @@ class EditorTest {
     }
     @Test
     void observations() {
-        String s = "float v; void f(){float v;return;float dead;}";
+        String s = "#version 460 core\nfloat v; void f(){float v;return;float dead;}";
         assertEquals(4, Editing.inspect(workspace(s), "main.vert").size());
     }
     @Test

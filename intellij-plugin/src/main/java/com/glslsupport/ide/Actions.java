@@ -85,8 +85,18 @@ public final class Actions {
         }
     }
 
-    private record Prepared(RefactoringEdits.Plan plan, String error) {}
-    static void preview(Project p, String title, Supplier<RefactoringEdits.Plan> prepare) {
+    interface PreviewPlan {
+        java.util.List<RefactoringEdits.Preview> files();
+        java.util.List<String> contexts();
+        void check();
+        void apply(String title);
+        default String applyText() { return "Apply refactoring"; }
+    }
+    private record Prepared(PreviewPlan plan, String error) {}
+    static void preview(Project p, String title, Supplier<? extends PreviewPlan> prepare) {
+        preview(p, title, prepare, () -> {});
+    }
+    static void preview(Project p, String title, Supplier<? extends PreviewPlan> prepare, Runnable onApplied) {
         ReadAction.nonBlocking(() -> {
             try {
                 return new Prepared(prepare.get(), null);
@@ -129,11 +139,14 @@ public final class Actions {
                         }
                         {
                             setTitle(title);
-                            setOKButtonText("Apply refactoring");
+                            setOKButtonText(plan.applyText());
                             init();
                         }
                     };
-                    if (dialog.showAndGet()) plan.apply(title);
+                    if (dialog.showAndGet()) {
+                        plan.apply(title);
+                        onApplied.run();
+                    }
                 } catch (IllegalArgumentException ex) {
                     Messages.showInfoMessage(p, ex.getMessage(), title);
                 }
@@ -156,8 +169,7 @@ public final class Actions {
                 return;
             var names = Settings.of(p).pipelines().keySet().toArray(String[] ::new);
             if (names.length == 0) {
-                com.intellij.openapi.options.ShowSettingsUtil.getInstance().showSettingsDialog(
-                    p, SettingsUI.class);
+                SettingsUI.openPipelines(p);
                 return;
             }
             String name = names.length == 1 ? names[0]

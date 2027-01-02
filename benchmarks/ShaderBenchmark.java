@@ -25,7 +25,8 @@ public final class ShaderBenchmark {
             Map.of(header, "const float v=" + value + ";"), List.of(), true);
     }
 
-    private static double inspectionMedianMillis() {
+    private record InspectionTimes(double analysisMs, double cacheUs) {}
+    private static InspectionTimes inspectionTimes() {
         var text = new StringBuilder("void main(){\n");
         for (int i = 0; i < LOCALS; i++) {
             text.append("float local").append(i).append(" = 1.0;\n");
@@ -38,12 +39,23 @@ public final class ShaderBenchmark {
             long start = System.nanoTime();
             var findings = Editing.inspect(workspace, "locals.vert");
             long elapsed = System.nanoTime() - start;
-            if (findings.stream().filter(f -> f.message().startsWith("Unused local '")).count() != LOCALS / 2)
+            if (findings.stream().filter(f -> f.rule() == Editing.Rule.UNUSED_LOCAL).count() != LOCALS / 2)
                 throw new AssertionError(findings);
             if (i >= 0) samples[i] = elapsed;
         }
         Arrays.sort(samples);
-        return samples[samples.length / 2] / 1e6;
+        double analysisMs = samples[samples.length / 2] / 1e6;
+        Runnable check = () -> {};
+        var shared = workspace.inspections("locals.vert", check);
+        for (int i = -20; i < samples.length; i++) {
+            long start = System.nanoTime();
+            var result = workspace.inspections("locals.vert", check);
+            long elapsed = System.nanoTime() - start;
+            if (result != shared) throw new AssertionError("Unchanged inspection snapshot recomputed");
+            if (i >= 0) samples[i] = elapsed;
+        }
+        Arrays.sort(samples);
+        return new InspectionTimes(analysisMs, samples[samples.length / 2] / 1e3);
     }
 
     public static void main(String[] args) {
@@ -75,7 +87,7 @@ public final class ShaderBenchmark {
                 samples[i] = elapsed;
         }
         Arrays.sort(samples);
-        double inspectMillis = inspectionMedianMillis();
+        var inspection = inspectionTimes();
         var calls = new AtomicInteger();
         var cache = new AnalysisCache(32L << 20, r -> {
             calls.incrementAndGet();
@@ -108,9 +120,9 @@ public final class ShaderBenchmark {
             "{\"files\":%d,\"globalsPerShader\":%d,\"sourceIndexMs\":%.3f,\"warmCompletionSamples\":%d,"
                 + "\"warmCompletionMedianUs\":%.3f,\"warmCompletionP95Us\":%.3f,\"singleHeaderSweepMs\":%.3f,"
                 + "\"shaderRequestsAfterEdit\":64,\"recompiledAfterEdit\":%d,\"inspectionLocals\":%d,"
-                + "\"warmInspectionMedianMs\":%.3f,\"heapUsedAtEndBytes\":%d,"
+                + "\"warmInspectionMedianMs\":%.3f,\"cachedInspectionMedianUs\":%.3f,\"heapUsedAtEndBytes\":%d,"
                 + "\"cachedSweepMs\":%.3f,\"recompiledWithIncludesOff\":%d}%n",
             trees.size(), DECLARATIONS, indexMillis, samples.length, samples[511] / 1e3, samples[972] / 1e3,
-            editMillis, recompiled, LOCALS, inspectMillis, heap, hitMillis, disabledRecompiled);
+            editMillis, recompiled, LOCALS, inspection.analysisMs(), inspection.cacheUs(), heap, hitMillis, disabledRecompiled);
     }
 }

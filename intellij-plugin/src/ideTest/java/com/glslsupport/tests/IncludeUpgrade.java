@@ -47,6 +47,51 @@ final class IncludeUpgrade {
         check(xml.contains("Upgrade") && xml.contains("includesEnabled") == !old, step + " project file");
     }
 
+    // Exercise the saved project profile using the shipped 1.4.0 ZIP, then the candidate twice.
+    static void inspections(Project p, Path root, String step) throws Exception {
+        boolean old = step.equals("previous");
+        boolean reopened = step.equals("restart");
+        var settings = Settings.of(p);
+        var data = settings.getState();
+        var vf = Objects.requireNonNull(LocalFileSystem.getInstance().findFileByNioFile(root.resolve("scene.vert")));
+        var scene = ReadAction.computeBlocking(() -> Objects.requireNonNull(PsiManager.getInstance(p).findFile(vf)));
+        ReadAction.runBlocking(() -> {
+            var profile = com.intellij.profile.codeInspection.InspectionProjectProfileManager.getInstance(p)
+                .getCurrentProfile();
+            var ids = old ? List.of("GlslSupportAnalysis") : List.of("GlslUnusedLocal", "GlslShadowing",
+                "GlslDuplicateMacro", "GlslUnreachableCode", "GlslMissingVersion");
+            for (String id : ids) {
+                check(profile.getInspectionTool(id, scene) != null, step + " missing " + id);
+                var key = com.intellij.codeInsight.daemon.HighlightDisplayKey.find(id);
+                check(key != null && !profile.isToolEnabled(key, scene), step + " disabled " + id);
+                check(profile.getErrorLevel(key, scene).getName().equals("WARNING"), step + " severity " + id);
+            }
+            if (!old) {
+                var key = com.intellij.codeInsight.daemon.HighlightDisplayKey.find("GlslClampBounds");
+                check(key != null && profile.isToolEnabled(key, scene), step + " new rule has its own default");
+            }
+        });
+        check(data.includesEnabled == !old && data.includes.contains("legacy-headers"), step + " include state");
+        var request = ReadAction.computeBlocking(() -> CompilerSupport.request(scene, null, NativeCompiler.Operation.CHECK));
+        var result = p.getService(CompilerSupport.class).analyze(request);
+        check(result.success() == !old, step + " compiler " + result.log());
+        if (old) {
+            data.includesEnabled = true;
+        } else {
+            check(data.literalHintsOnly == reopened && data.dimInactive != reopened && data.dimUnreachable != reopened
+                && data.foldDirectives != reopened && data.foldComments != reopened && data.insertParentheses != reopened
+                && data.ignoredUnusedPrefix.equals(reopened ? "unused_" : ""), step + " editor preferences");
+            data.literalHintsOnly = true;
+            data.ignoredUnusedPrefix = "unused_";
+            data.dimInactive = data.dimUnreachable = data.foldDirectives = data.foldComments = data.insertParentheses = false;
+        }
+        onEdt(() -> {
+            settings.loadState(data);
+            p.save();
+            return ProjectUtil.closeAndDispose(p);
+        });
+    }
+
     static void verify(Project p, Path root) throws Exception {
         var settings = Settings.of(p);
         check(!settings.getState().includesEnabled && settings.getState().includes.equals(List.of("legacy-headers")),
@@ -69,9 +114,8 @@ final class IncludeUpgrade {
         try {
             for (boolean enabled : new boolean[] {false, true, false, true}) {
                 onEdt(() -> {
-                    var ui = new SettingsUI(p);
-                    var tabs = (JTabbedPane) ui.createComponent();
-                    var panel = tabs.getComponentAt(tabs.indexOfTab("Includes"));
+                    var ui = new SettingsUI.Includes(p);
+                    var panel = ui.createComponent();
                     var box = find(panel, JCheckBox.class, c -> "Enable GLSL #include support".equals(c.getText()));
                     var paths = find(panel, JTable.class, table -> table.getColumnCount() == 1);
                     check(box != null && paths != null && box.isSelected() == settings.getState().includesEnabled
@@ -142,9 +186,8 @@ final class IncludeUpgrade {
         onEdt(() -> {
             try {
                 settings.loadState(data);
-                var ui = new SettingsUI(p);
-                var tabs = (JTabbedPane) ui.createComponent();
-                var panel = tabs.getComponentAt(tabs.indexOfTab("Pipelines"));
+                var ui = new SettingsUI.Pipelines(p);
+                var panel = ui.createComponent();
                 var stages = find(panel, JTable.class, t -> t.getColumnCount() == 3);
                 check(stages != null && "tools.vert".equals(stages.getValueAt(4, 1))
                     && "Auto".equals(stages.getValueAt(4, 0)), "variant overrides extension in Auto stage slot");

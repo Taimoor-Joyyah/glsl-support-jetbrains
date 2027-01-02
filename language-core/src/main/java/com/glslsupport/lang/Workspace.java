@@ -17,31 +17,45 @@ public final class Workspace {
     private Set<String> inputPaths;
     private volatile Set<String> macroNames;
     private final Map<String, Translation> translations = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, List<Editing.Finding>> findings = new java.util.concurrent.ConcurrentHashMap<>();
     private final class Translation {
         final Map<String, List<Conditions>> ranges = new LinkedHashMap<>();
         final List<String> visible;
+        // Offset in the root where a direct or transitive header first contributes declarations.
+        final Map<String, Integer> introduced = new HashMap<>();
         final boolean complete;
+        final Map<String, String> preamble;
         int includes;
+        String firstMissingFile;
+        int firstMissingOffset;
         Translation(String root) {
             var syntax = files.get(root);
             String source = syntax == null ? "" : syntax.source;
             var state = new Conditions.State(config == null ? definitions : config.editorDefines(source), source);
-            enter(root, state, new HashSet<>());
+            preamble = state.initial;
+            enter(root, state, new HashSet<>(), -1);
             complete = state.certain;
             visible = List.copyOf(ranges.keySet());
         }
-        void enter(String path, Conditions.State state, Set<String> stack) {
+        void enter(String path, Conditions.State state, Set<String> stack, int rootOffset) {
             var syntax = files.get(path);
             if (ranges.containsKey(path) && Conditions.guarded(syntax, state)) return;
             if (syntax == null || stack.size() >= 64 || includes++ >= 4096 || !stack.add(path)) {
                 state.certain = false;
                 return;
             }
+            if (rootOffset >= 0) introduced.putIfAbsent(path, rootOffset);
             var records = ranges.computeIfAbsent(path, k -> new ArrayList<>());
             records.add(new Conditions(syntax, path, state, inc -> {
                 var next = includesEnabled && state.includeExtension() ? search(path, inc, null) : null;
-                if (next == null) state.certain = false;
-                else enter(next, state, stack);
+                if (next == null) {
+                    // The missing header itself invalidates all later expansion decisions.
+                    if (state.certain && includesEnabled && state.includeExtension()) {
+                        firstMissingFile = path;
+                        firstMissingOffset = inc.start();
+                    }
+                    state.certain = false;
+                } else enter(next, state, stack, rootOffset < 0 ? inc.start() : rootOffset);
             }));
             stack.remove(path);
         }
@@ -106,8 +120,57 @@ public final class Workspace {
         String root = files.containsKey(file) ? file : path(file);
         return translation(root).certain(root, offset);
     }
+    /** Resolve the translation once per scan. A warning needs agreement from every visit to this file. */
+    java.util.function.IntPredicate inspectionSites(String file) {
+        var unit = translation(file);
+        var visits = unit.ranges.get(file);
+        if (!unit.complete || visits == null || visits.isEmpty()) return offset -> false;
+        if (visits.size() == 1) return visits.getFirst()::active;
+        return offset -> {
+            for (var visit : visits)
+                if (!visit.active(offset)) return false;
+            return true;
+        };
+    }
     public boolean includesEnabled() {
         return includesEnabled;
+    }
+    /** One immutable pass for all inspection tools sharing this source and configuration snapshot. */
+    public List<Editing.Finding> inspections(String file, Runnable checkCancelled) {
+        checkCancelled.run();
+        String key = files.containsKey(file) ? file : path(file);
+        return findings.computeIfAbsent(key, k -> Editing.inspect(this, k, checkCancelled));
+    }
+    boolean isRoot(String file) { return translationUnit == null || translationUnit.equals(file); }
+    boolean needsSourceVersion(String file) {
+        return (translationUnit == null || translationUnit.equals(file)) && (config == null || config.version() == 0);
+    }
+    public ShaderConfig.Stage stage(String file) {
+        return config == null ? ShaderConfig.Stage.fromPath(translationUnit == null ? file : translationUnit).orElse(null)
+                              : config.stage();
+    }
+    List<Editing.Finding> conditionFindings(String file) {
+        var visits = translation(file).ranges.get(file);
+        if (visits == null || visits.isEmpty() || !translation(file).complete) return List.of();
+        if (visits.size() == 1) return visits.getFirst().conditionFindings;
+        var common = new ArrayList<>(visits.getFirst().conditionFindings);
+        for (int i = 1; i < visits.size() && !common.isEmpty(); i++) common.retainAll(visits.get(i).conditionFindings);
+        return common;
+    }
+    Map<String, String> preamble(String file) {
+        return translation(file).preamble;
+    }
+    Location previousDefinition(String file, int directive) {
+        var visits = translation(file).ranges.get(file);
+        if (visits == null) return null;
+        Location prior = null;
+        for (var context : visits) {
+            if (!context.active(directive)) continue;
+            var current = context.previousDefinition(directive);
+            if (current == null || prior != null && !prior.equals(current)) return null;
+            prior = current;
+        }
+        return prior;
     }
     public record MacroInfo(String name, String definition, String file, int offset, String expansion, String value) {}
     /** Never choose arbitrarily between different expansions of a shared header. */
@@ -169,6 +232,13 @@ public final class Workspace {
                 if (context.active(offset) && context.includeExtension(offset)) return true;
         return false;
     }
+    /** Allow creating a missing header only when preprocessing reached it unambiguously. */
+    public boolean canCreateInclude(String file, Syntax.Include inc) {
+        String root = files.containsKey(file) ? file : path(file);
+        var unit = translation(root);
+        return root.equals(unit.firstMissingFile) && inc.start() == unit.firstMissingOffset
+            && unit.ranges.get(root).size() == 1;
+    }
     public String include(String file, Syntax.Include inc) {
         return includesAllowed(file, inc.start()) ? search(file, inc, null) : null;
     }
@@ -210,6 +280,25 @@ public final class Workspace {
     }
     public List<String> visible(String file) {
         return translation(files.containsKey(file) ? file : path(file)).visible;
+    }
+    Location earlierHeaderGlobal(String file, Syntax.Symbol local) {
+        if (!isRoot(file)) return null;
+        var unit = translation(file);
+        Location result = null;
+        for (var entry : unit.introduced.entrySet()) {
+            if (entry.getValue() >= local.scopeStart()) continue;
+            var path = entry.getKey();
+            var model = files.get(path);
+            for (var candidate : model.named(local.name())) {
+                if (candidate.kind() != GLOBAL && !(candidate.kind() == FIELD && exposedField(model, candidate)))
+                    continue;
+                if (!unit.certain(path, candidate.at())) return null;
+                if (!unit.active(path, candidate.at())) continue;
+                if (result != null) return null;
+                result = new Location(path, candidate);
+            }
+        }
+        return result;
     }
     public List<Location> resolve(String file, int offset) {
         if (!files.containsKey(file))

@@ -10,6 +10,27 @@ class ShaderContextTest {
     private static final ShaderConfig.Effective CONFIG =
         new ShaderConfig.Effective(ShaderConfig.Stage.VERTEX, 0, 0, "core", Map.of());
 
+    @Test void creatingTheFirstMissingHeaderRequiresAProvenContext() {
+        var main = new Syntax("#if 0\n#include \"inactive.glslh\"\n#endif\n"
+            + "#include \"first.glslh\"\n#include \"second.glslh\"\n");
+        var files = new HashMap<>(Map.of(FILE, main));
+        for (boolean enabled : List.of(false, true)) {
+            var w = new Workspace(files, List.of(), CONFIG, FILE, enabled);
+            assertFalse(w.canCreateInclude(FILE, main.includes.get(0)));
+            assertEquals(enabled, w.canCreateInclude(FILE, main.includes.get(1)));
+            assertFalse(w.canCreateInclude(FILE, main.includes.get(2)));
+            assertFalse(w.certain(FILE, 0));
+        }
+        files.put("src/first.glslh", new Syntax(Editing.header("first.glslh")));
+        var repaired = new Workspace(files, List.of(), CONFIG, FILE, true);
+        assertFalse(repaired.canCreateInclude(FILE, main.includes.get(1)));
+        assertTrue(repaired.canCreateInclude(FILE, main.includes.get(2)));
+        for (var preamble : List.of("#extension all : disable\n", "#if BROKEN(\n#endif\n")) {
+            var f = new Syntax(preamble + "#include \"x.glslh\"\n");
+            var blocked = new Workspace(Map.of(FILE, f), List.of(), CONFIG, FILE, true);
+            assertFalse(blocked.canCreateInclude(FILE, f.includes.getFirst()));
+        }
+    }
     @Test void includesMustBeExplicitAndUseTheRightSearchOrder() {
         String source = """
             #extension GL_GOOGLE_include_directive : require
@@ -109,7 +130,8 @@ class ShaderContextTest {
             var w = new Workspace(Map.of(FILE, new Syntax(source)), List.of(),
                 source.equals(code) ? Map.of("READ_GAIN", "gain") : Map.of(), FILE);
             assertTrue(w.mayExpand("gain"));
-            assertTrue(Editing.inspect(w, FILE).isEmpty());
+            assertEquals(List.of(Editing.Rule.MISSING_VERSION),
+                Editing.inspect(w, FILE).stream().map(Editing.Finding::rule).toList());
             var local = w.resolve(FILE, source.indexOf("gain=")).getFirst();
             assertThrows(IllegalArgumentException.class, () -> Editing.inline(w, local));
             assertThrows(IllegalArgumentException.class, () -> Editing.rename(w, local, "strength"));

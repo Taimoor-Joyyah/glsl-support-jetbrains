@@ -109,7 +109,7 @@ public final class EditorFeatures {
                                 item = item.withTypeText(catalog.getFirst().type(), true)
                                            .withTailText(
                                                fun ? "(" + catalog.getFirst().parameters() + ")" : "", true);
-                            if (fun)
+                            if (fun && Settings.of(file.getProject()).getState().insertParentheses)
                                 item = item.withInsertHandler((c, selected) -> {
                                     int at = c.getTailOffset();
                                     var doc = c.getDocument();
@@ -236,9 +236,12 @@ public final class EditorFeatures {
             @NotNull PsiElement root, @NotNull Document doc, boolean quick) {
             if (!(root instanceof GlslLanguage.File file))
                 return FoldingDescriptor.EMPTY_ARRAY;
+            var prefs = Settings.of(file.getProject()).getState();
             var result = new ArrayList<FoldingDescriptor>();
             for (var span : ProjectAccess.model(file).spans)
-                if (span.end() > span.start() + 2
+                if ((!span.kind().equals("directive") || prefs.foldDirectives)
+                    && (!span.kind().equals("comment") || prefs.foldComments)
+                    && span.end() > span.start() + 2
                     && doc.getLineNumber(span.start()) < doc.getLineNumber(span.end() - 1))
                     result.add(new FoldingDescriptor(root.getNode(), new TextRange(span.start(), span.end()), null,
                         span.kind().equals("block") ? "{…}" : "…"));
@@ -318,11 +321,16 @@ public final class EditorFeatures {
             return Set.of(Feature.FORMAT_FRAGMENTS);
         }
         public boolean canFormat(@NotNull PsiFile f) {
-            return f instanceof GlslLanguage.File && Settings.of(f.getProject()).getState().format;
+            return f instanceof GlslLanguage.File &&
+                (GlslCodeStyle.isPreview(f) || Settings.of(f.getProject()).getState().format);
         }
         public void formatDocument(@NotNull Document doc, @NotNull List<TextRange> ranges,
             @NotNull FormattingContext ctx, boolean whitespace, boolean quick) {
             var file = ctx.getContainingFile();
+            if (GlslCodeStyle.isPreview(file)) {
+                GlslCodeStyle.formatPreview(file, ctx.getCodeStyleSettings());
+                return;
+            }
             if (!Settings.of(file.getProject()).getState().range
                 && ranges.stream().noneMatch(r -> r.getLength() == doc.getTextLength()))
                 return;

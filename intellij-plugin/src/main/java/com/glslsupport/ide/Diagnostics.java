@@ -36,7 +36,8 @@ public final class Diagnostics
         public String toString() { return file + ":" + line; }
     }
     public record Source(Origin origin, Site failure, List<Site> chain) {}
-    private record KeyedIssue(HighlightSeverity severity, int start, int end, String message, Site failure) {}
+    private record KeyedIssue(HighlightSeverity severity, int start, int end, String message, Site failure,
+                              CompilerAdvice advice, String compilerMessage) {}
     public record Revision(long document, long psi, long settings, long choices, long structure) {
         static Revision of(PsiFile file) {
             var project = file.getProject();
@@ -53,7 +54,16 @@ public final class Diagnostics
             return DiagnosticActions.actions(issue, stamp);
         }
     }
-    public record Issue(HighlightSeverity severity, int start, int end, String message, List<Source> sources) {}
+    public record Issue(HighlightSeverity severity, int start, int end, String message, List<Source> sources,
+                        CompilerAdvice advice, String compilerMessage) {
+        public Issue(HighlightSeverity severity, int start, int end, String message, List<Source> sources) {
+            this(severity, start, end, message, sources, null, message);
+        }
+        public Issue(HighlightSeverity severity, int start, int end, String message, List<Source> sources,
+                     CompilerAdvice advice) {
+            this(severity, start, end, message, sources, advice, message);
+        }
+    }
     @Override
     public Input collectInformation(@NotNull PsiFile file, @NotNull Editor editor, boolean hasErrors) {
         return collectInformation(file);
@@ -122,6 +132,7 @@ public final class Diagnostics
                 var model = job.graph.files.get(d.file());
                 int offset = model == null ? 0 : NativeCompiler.offset(model.source, d.line(), d.column());
                 int a = 0, b = 0;
+                boolean ambiguous = false;
                 if (local) {
                     a = NativeCompiler.offset(input.file.source, d.line(), d.column());
                     b = input.file.source.indexOf('\n', a);
@@ -136,6 +147,14 @@ public final class Diagnostics
                                 break;
                             }
                     }
+                    int op = input.file.indexAt(a);
+                    if (d.message().contains("swizzle") && d.message().contains("duplicate components")
+                        && d.column() > 0 && op >= 2 && input.file.word(op - 2).equals(".")
+                        && input.file.ident(op - 1)) {
+                        var selector = input.file.code.get(op - 1);
+                        a = selector.start();
+                        b = selector.end();
+                    }
                     var quoted = QUOTED.matcher(d.message());
                     if (quoted.find()) {
                         String word = quoted.group(1);
@@ -148,12 +167,13 @@ public final class Diagnostics
                                 continue;
                             if (d.message().contains("swizzle") && !input.file.word(i - 1).equals("."))
                                 continue;
-                            int delta = Math.abs(token.start() - a);
+                            int delta = d.column() > 0 ? Math.abs(token.start() - a) : 0;
                             if (delta < distance) {
                                 distance = delta;
                                 nearest = i;
-                            }
+                            } else if (delta == distance) nearest = -1;
                         }
+                        ambiguous = nearest < 0 && distance != Integer.MAX_VALUE;
                         if (nearest >= 0) {
                             var token = input.file.code.get(nearest);
                             a = token.start();
@@ -175,9 +195,23 @@ public final class Diagnostics
                     b = inc.end();
                 }
                 var msg = local ? d.message() : d.file() + ":" + d.line() + " — " + d.message();
+                if (local && job.request.includesEnabled() && msg.contains("include") && msg.contains("header")) {
+                    int lineStart=NativeCompiler.offset(input.file.source,d.line(),0);
+                    int lineEnd=input.file.source.indexOf('\n',lineStart);
+                    if (lineEnd<0) lineEnd=input.file.source.length();
+                    for (var inc:input.file.includes) {
+                        if (inc.start()<lineStart || inc.end()>lineEnd || job.graph.include(input.main,inc)!=null) continue;
+                        a=inc.start();
+                        b=inc.end();
+                        msg+=" · Searched "+String.join(", ",Workspace.includeDirectories(input.main,inc.system(),job.request.includeRoots()));
+                        break;
+                    }
+                }
                 var failure = new Site(d.file(), local ? a : offset, local ? b : offset, d.line());
+                var advice = local && !ambiguous ? CompilerAdvice.at(job.graph, input.main, a, d.message()) : null;
+                if (advice!=null && !advice.explanation().isBlank()) msg += " · "+advice.explanation();
                 var issue = new KeyedIssue(d.severity().equals("WARNING") ? HighlightSeverity.WARNING :
-                    HighlightSeverity.ERROR, a, b, msg, failure);
+                    HighlightSeverity.ERROR, a, b, msg, failure, advice, d.message());
                 if (model != null)
                     merged.computeIfAbsent(issue, k -> new LinkedHashSet<>()).add(new Source(job.origin, failure, chain));
                 else
@@ -188,7 +222,8 @@ public final class Diagnostics
         merged.forEach((i, sources) -> {
             var labels = sources.stream().map(s -> s.origin.label()).distinct().toList();
             String suffix = labels.isEmpty() ? "" : " [" + String.join(", ", labels) + "]";
-            issues.add(new Issue(i.severity, i.start, i.end, i.message + suffix, List.copyOf(sources)));
+            issues.add(new Issue(i.severity, i.start, i.end, i.message + suffix, List.copyOf(sources),
+                i.advice, i.compilerMessage));
         });
         return new Report(input.stamp, issues);
     }

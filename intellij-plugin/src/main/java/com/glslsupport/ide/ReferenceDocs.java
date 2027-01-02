@@ -179,11 +179,14 @@ public final class ReferenceDocs implements ToolWindowFactory, DumbAware {
             String name = selected(e);
             if (name == null)
                 return;
-            show(p, false, browser -> {
-                browser.search.setText("");
-                browser.open(name);
-            });
+            openSymbol(p, name);
         }
+    }
+    static void openSymbol(Project project, String name) {
+        show(project, false, browser -> {
+            browser.search.setText("");
+            browser.open(name);
+        });
     }
     public static final class Search extends com.intellij.openapi.project.DumbAwareAction {
         public @NotNull ActionUpdateThread getActionUpdateThread() {

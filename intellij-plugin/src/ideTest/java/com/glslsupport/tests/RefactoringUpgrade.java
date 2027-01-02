@@ -109,6 +109,7 @@ final class RefactoringUpgrade {
         return read(p, () -> Objects.requireNonNull(PsiManager.getInstance(p).findFile(vf)));
     }
     static String verifyShaderProject(Project p, Path root) throws Exception {
+        String inspected = EngineInspections.verify(p, root);
         Path shaders = root.resolve("Engine/resources/shaders");
         var header = existing(p, shaders.resolve("common/Camera.glsl"));
         var plan = read(p, () -> RefactoringEdits.rename(declaration(header, "camera"), "sceneCamera"));
@@ -189,7 +190,7 @@ final class RefactoringUpgrade {
         check(values.size() >= 2, "distinct MESH_VARIANT values " + values);
         return "PASS " + uses + " camera tokens, " + plan.files().size() + " files, " + pipelines.size()
             + " pipelines, " + Collections.frequency(baseline.values(), true) + " linked before and after, one undo, "
-            + "Cubemap Inline and Extract re-linked and undone, MESH_VARIANT hover " + values + "\n";
+            + "Cubemap Inline and Extract re-linked and undone, MESH_VARIANT hover " + values + ", " + inspected + "\n";
     }
     static void verify(Project p, Path root) throws Exception {
         var shader = file(p, root.resolve("edits.vert"), SOURCE);

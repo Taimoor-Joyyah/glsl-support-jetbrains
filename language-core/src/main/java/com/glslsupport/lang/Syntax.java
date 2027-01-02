@@ -28,6 +28,8 @@ public final class Syntax {
         "default", "return", "break", "continue", "discard", "precision", "layout", "true", "false");
     private static final Pattern INCLUDE = Pattern.compile("^#\\s*include\\s*([<\"])([^>\"\\r\\n]+)[>\"]");
     private static final Pattern DEFINE = Pattern.compile("^#\\s*define\\s+([A-Za-z_]\\w*)");
+    private static final Pattern VERSION = Pattern.compile("^#\\s*version\\b");
+    private final boolean hasVersion;
     public final String source;
     public final List<Lexer.Token> tokens, code;
     public final List<Symbol> symbols = new ArrayList<>();
@@ -46,11 +48,13 @@ public final class Syntax {
     public Syntax(String source) {
         this.source = source;
         tokens = Lexer.tokens(source);
-        code = tokens.stream().filter(t -> !t.trivia()).toList();
+        // Keep a leading byte order mark in the source and offsets, outside the first statement.
+        code = tokens.stream().filter(t -> !t.trivia() && !(t.start() == 0 && t.text().equals("\ufeff"))).toList();
         match = new int[code.size()];
         Arrays.fill(match, -1);
         var opens = new ArrayDeque<Integer>();
         var conditionals = new ArrayDeque<Integer>();
+        boolean version = false;
         for (int i = 0; i < code.size(); i++) {
             var t = code.get(i);
             String v = t.text();
@@ -66,6 +70,7 @@ public final class Syntax {
                         spans.add(new Span(code.get(n).start(), t.end(), "block"));
                 }
             } else if (t.kind() == DIRECTIVE) {
+                if (VERSION.matcher(v).find()) version = true;
                 var inc = INCLUDE.matcher(v);
                 if (inc.find())
                     includes.add(new Include(
@@ -80,6 +85,7 @@ public final class Syntax {
                     spans.add(new Span(conditionals.pop(), t.end(), "directive"));
             }
         }
+        hasVersion = version;
         parse(0, code.size(), 0, source.length(), "", false);
         for (var t : tokens)
             if (t.kind() == COMMENT && t.text().contains("\n"))
@@ -87,7 +93,7 @@ public final class Syntax {
         symbols.sort(Comparator.comparingInt(Symbol::at));
     }
     public boolean hasVersion() {
-        return code.stream().anyMatch(t -> t.kind() == DIRECTIVE && t.text().matches("(?s)#\\s*version\\b.*"));
+        return hasVersion;
     }
     public Symbol declaration(int offset) {
         return declarations.get(offset);

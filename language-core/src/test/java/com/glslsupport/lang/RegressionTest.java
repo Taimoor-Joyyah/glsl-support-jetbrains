@@ -23,7 +23,7 @@ class RegressionTest {
         String input = "void main(){\nfor (\nint i=0; i<3; ++i\n) {}\n\n}\n";
         int start = input.indexOf("int i"), end = input.indexOf("\n", start) + 1;
         var edit = Formatting.format(input, start, end, new Formatting.Style(4, true, true, true, Set.of("for")));
-        assertEquals("\tint i = 0; i < 3; ++i\n", edit.replacement());
+        assertEquals("\t\tint i = 0; i < 3; ++i\n", edit.replacement());
         assertEquals(input.substring(end), edit.apply(input).substring(start + edit.replacement().length()));
     }
     @Test void deeplyNestedUnfinishedInputAndDamagedIndentSettingsStayBounded() {

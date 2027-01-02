@@ -80,22 +80,29 @@ public final class IdeSmoke implements ApplicationStarter {
             }
             String upgrade = System.getProperty("glsl.test.upgrade");
             if (upgrade != null) {
-                IncludeUpgrade.restart(p, root, upgrade);
+                if (Boolean.getBoolean("glsl.test.inspectionUpgrade"))
+                    IncludeUpgrade.inspections(p, root, upgrade);
+                else IncludeUpgrade.restart(p, root, upgrade);
                 Files.writeString(result, "PASS " + upgrade + " settings and native compiler\n");
                 exitIde(0);
                 return;
             }
             IncludeUpgrade.verify(p, root);
             if (!isHeadless()) {
+                ApplicationManager.getApplication().invokeAndWait(() -> EditorUpgrade.settingsTree(p));
+                CodeStylePreview.live(p);
+                InspectionActions.verify(p, root);
+                EditorUpgrade.variantShortcut(p, root);
                 RefactoringWindow.verify(p, root);
                 ReferenceWindow.verify(p, root, true);
-                EditorUpgrade.liveSwizzle(p, root);
+                String feedback = EditorUpgrade.liveSwizzle(p, root);
                 PipelineEditing.verify(p, root, true);
                 Files.writeString(result,
-                    "PASS Inline and Extract Method previews, macro documentation, OpenGL Docs tool window, "
+                    "PASS GLSL settings pages, live code style preview, variant shortcut, competing inspection fixes with undo and redo, "
+                        + "Inline and Extract Method previews, macro documentation, OpenGL Docs tool window, "
                         + "manual search, rendered Chromium pages, pinned results and "
                         + "editor tracking, live swizzle correction, visible pipeline selector, declarative argument hints, "
-                        + "batch validation, trace comparison and byte-for-byte SPIR-V export\n");
+                        + "batch validation, trace comparison and byte-for-byte SPIR-V export\n" + feedback + "\n");
                 exitIde(0);
                 return;
             }
@@ -132,7 +139,7 @@ public final class IdeSmoke implements ApplicationStarter {
                     + "SPIR-V, source map, block and struct layout, pipeline link, variants, gated search, "
                     + "folding, "
                     + "structure, documentation, colors, actions, settings, header template, IDE formatting, "
-                    + "semantic palette, live swizzles, repeated color edits, cross-language references and "
+                    + "semantic palette, inspection profiles and ranges, live swizzles, repeated color edits, cross-language references and "
                     + "pipeline XML, manual reference search, rendered Swing pages, pipeline contexts, clickable batch validation, trace comparison and export action\n");
             exitIde(0);
         } catch (Throwable t) {

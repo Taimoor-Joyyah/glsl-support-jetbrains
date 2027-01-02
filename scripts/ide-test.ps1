@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$IdeHome,[switch]$DocsWindow,[switch]$Fresh,[switch]$Upgrade,[string]$ShaderProject,
-    [Guid]$UpgradeId,[ValidateSet('previous','upgrade','restart')][string]$UpgradeStep)
+    [Guid]$UpgradeId,[ValidateSet('previous','upgrade','restart')][string]$UpgradeStep,[switch]$InspectionUpgrade)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 . "$PSScriptRoot/distribution.ps1"
@@ -8,10 +8,10 @@ $info=Get-Content -LiteralPath "$sdk/product-info.json" -Raw | ConvertFrom-Json
 $launch=$info.launch | Where-Object { $_.os -eq 'Windows' -and $_.arch -in @('amd64','x86_64') } | Select-Object -First 1
 if(!$launch){$launch=$info.launch[0]}
 $base=[IO.Path]::GetFullPath("build/ide-tests/$($info.productCode)-$($info.buildNumber)")
-if($Upgrade) {
+if($Upgrade -or ($InspectionUpgrade -and !$UpgradeStep)) {
     $id=[Guid]::NewGuid()
     foreach($step in 'previous','upgrade','restart'){
-        & "$PSScriptRoot/ide-test.ps1" -IdeHome $sdk -UpgradeId $id -UpgradeStep $step
+        & "$PSScriptRoot/ide-test.ps1" -IdeHome $sdk -UpgradeId $id -UpgradeStep $step -InspectionUpgrade:$InspectionUpgrade
         if($LASTEXITCODE){exit $LASTEXITCODE}
     }
     return
@@ -25,7 +25,13 @@ New-Item -Type Directory -Force $run | Out-Null
 New-Item -Type Directory -Force "$project/.idea","$project/first","$project/second","$base/config","$base/system","$base/plugins","$base/log" | Out-Null
 $zip=Get-GlslDistribution
 if($UpgradeStep -eq 'previous'){
-    $name='GLSL-Support-OpenGL-Vulkan-1.3.1-windows-x86_64.zip'
+    $name=if($InspectionUpgrade){'GLSL-Support-OpenGL-Vulkan-1.4.0.zip'}else{'GLSL-Support-OpenGL-Vulkan-1.3.1-windows-x86_64.zip'}
+    if($InspectionUpgrade){
+        $profiles="$project/.idea/inspectionProfiles"
+        New-Item -Type Directory -Force $profiles | Out-Null
+        '<component name="InspectionProjectProfileManager"><profile version="1.0"><option name="myName" value="Project Default"/><inspection_tool class="GlslSupportAnalysis" enabled="false" level="WARNING" enabled_by_default="false"/></profile></component>' | Set-Content -LiteralPath "$profiles/Project_Default.xml" -Encoding utf8NoBOM
+        '<component name="InspectionProjectProfileManager"><settings><option name="USE_PROJECT_PROFILE" value="true"/><version value="1.0"/></settings></component>' | Set-Content -LiteralPath "$profiles/profiles_settings.xml" -Encoding utf8NoBOM
+    }
     $zip=(Resolve-Path -LiteralPath "dist/$name").Path
     if((Get-Content dist/SHA256SUMS) -notcontains "$((Get-FileHash $zip).Hash)  $name"){throw 'Previous ZIP checksum mismatch'}
 } elseif($UpgradeStep -eq 'upgrade'){
@@ -59,6 +65,69 @@ void main(){}' | Set-Content -Encoding utf8NoBOM "$project/header-owner.frag"
 'glad_glDrawArrays(GL_TRIANGLES, 0, 3);' | Set-Content -Encoding utf8NoBOM "$project/calls.cpp"
 'GL.glBindTexture(target, texture)' | Set-Content -Encoding utf8NoBOM "$project/calls.py"
 'void main(){float x=1.;}' | Set-Content -Encoding utf8NoBOM "$project/format.frag"
+'#version 450
+float shade(
+float x,
+float y
+) {
+return max(
+x,
+y
+);
+}' | Set-Content -Encoding utf8NoBOM "$project/continuation.frag"
+foreach($name in 'cleanup-one','cleanup-two'){
+    '#version 460 core
+#define QUALITY 1
+#define QUALITY 1
+#define QUALITY 1
+#define KEEP 2
+#define KEEP 2 // preserve this comment
+void main(){}' | Set-Content -Encoding utf8NoBOM "$project/$name.frag"
+}
+'#version 460 core
+#include "../outside.glslh"
+void main(){}' | Set-Content -Encoding utf8NoBOM "$project/repair-unsafe.frag"
+'#version 460 core
+#include "fresh/guarded.glslh"
+#include "collision.glslh"
+void main(){}' | Set-Content -Encoding utf8NoBOM "$project/repair-create.frag"
+'float adjustTerm(float value){ return value+0.125; }' | Set-Content -Encoding utf8NoBOM "$project/repair-nested.glslh"
+'#ifdef USE_NESTED
+#include "repair-nested.glslh"
+#endif
+float repairWeight(float value){ return value*0.5; }' | Set-Content -Encoding utf8NoBOM "$project/repair.glslh"
+'#version 460 core
+#define USE_NESTED 1
+void main(){float value=repairWeight(1.0);}' | Set-Content -Encoding utf8NoBOM "$project/repair-helper.frag"
+'#version 460 core
+#include "repiar.glslh"
+void main(){float value=repairWeight(1.0);}' | Set-Content -Encoding utf8NoBOM "$project/repair-path.frag"
+'#version 460 core
+void main(){vec2 v=vec2(0.); v=v.xg;}' | Set-Content -Encoding utf8NoBOM "$project/repair-selector.frag"
+'#version 460 core
+#include "pick-local.glslh"
+void main(){}' | Set-Content -Encoding utf8NoBOM "$project/repair-quoted.frag"
+'#version 460 core
+#include <pick-root.glslh>
+#include "pick-local.glslh"
+void main(){}' | Set-Content -Encoding utf8NoBOM "$project/repair-destination.frag"
+'#version 460 core
+void main(){vec2 v=vec2(0.); v.xx=v;}' | Set-Content -Encoding utf8NoBOM "$project/repair-write.frag"
+'#version 460 core
+#define TIME_STEP 8
+#define TIME_STEP 16
+void main(){}' | Set-Content -Encoding utf8NoBOM "$project/repair-conflict.frag"
+'#version 460 core
+void main(){
+    float x=3/2;
+    bool b=false;
+    x=smoothstep(1.,0.,x);
+    if(b=true){x=clamp(x,1.,0.);}
+    vec3 v=vec3(x);
+    normalize(v);
+}' | Set-Content -Encoding utf8NoBOM "$project/repair-options.frag"
+'#version 460 core
+void main();' | Set-Content -Encoding utf8NoBOM "$project/repair-main.frag"
 @'
 #version 450
 #ifdef BROKEN
@@ -107,6 +176,7 @@ if($ShaderProject){
     $jvm+='-Dglsl.test.shaderProject=true'
 }
 if($UpgradeStep){$jvm+="-Dglsl.test.upgrade=$UpgradeStep"}
+if($InspectionUpgrade){$jvm+='-Dglsl.test.inspectionUpgrade=true'}
 $jvm+=@('-Xmx1300m',
     "-Didea.home.path=$sdk","-Didea.config.path=$base/config","-Didea.system.path=$base/system","-Didea.plugins.path=$base/plugins","-Didea.log.path=$base/log",
     '--enable-native-access=ALL-UNNAMED','-cp',$classpath,$launch.mainClass,'glsl-support-test')

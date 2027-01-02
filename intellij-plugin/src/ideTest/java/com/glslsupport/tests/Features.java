@@ -120,6 +120,7 @@ final class Features {
             check(formatFile.getText().contains("x = 1."), "IDE reformat action: " + formatFile.getText());
             var provider = com.intellij.psi.codeStyle.LanguageCodeStyleSettingsProvider.getSettingsPagesProviders()
                 .stream().filter(GlslCodeStyle.class::isInstance).findFirst().orElseThrow();
+            CodeStylePreview.verify(p, (GlslCodeStyle)provider);
             var style = com.intellij.application.options.CodeStyle.getSettings(formatFile).clone();
             var configurable = provider.createConfigurable(style, style.clone());
             try { check(configurable.createComponent() != null, "GLSL Code Style page renders"); }
@@ -131,6 +132,8 @@ final class Features {
                     com.intellij.psi.codeStyle.CodeStyleManager.getInstance(p).reformat(formatFile);
                 }));
             check(formatFile.getText().contains("x=1."), "project GLSL assignment spacing");
+            verifyContinuation(Objects.requireNonNull(PsiManager.getInstance(p).findFile(
+                Objects.requireNonNull(fs.findFileByNioFile(root.resolve("continuation.frag"))))));
         });
         for (String folder : List.of("first", "second")) {
             IdeSmoke.awaitProjectConfiguration(p);
@@ -156,5 +159,36 @@ final class Features {
                 }
             });
         }
+    }
+
+    private static void verifyContinuation(PsiFile file) {
+        var project = file.getProject();
+        var manager = com.intellij.psi.codeStyle.CodeStyleManager.getInstance(project);
+        var settings = com.intellij.application.options.CodeStyle.getSettings(file).clone();
+        var common = settings.getCommonSettings(GlslLanguage.INSTANCE);
+        var indent = Objects.requireNonNull(common.getIndentOptions());
+        check(indent.CONTINUATION_INDENT_SIZE == 4, "default GLSL continuation indent");
+        String before = file.getText();
+        int at = before.indexOf("\nx,\n") + 1;
+        WriteCommandAction.runWriteCommandAction(project, () -> { manager.reformatRange(file, at, at + 2); });
+        check(file.getText().equals(before.replace("\nx,\n", "\n        x,\n")),
+            "issue #1 selected argument: " + file.getText());
+        WriteCommandAction.runWriteCommandAction(project, () -> { manager.reformat(file); });
+        check(file.getText().contains("shade(\n    float x,\n    float y\n) {\n    return max(\n        x,\n        y\n    );"),
+            "issue #1 file formatting: " + file.getText());
+
+        common.METHOD_BRACE_STYLE = com.intellij.psi.codeStyle.CommonCodeStyleSettings.NEXT_LINE;
+        common.SPACE_BEFORE_METHOD_CALL_PARENTHESES = true;
+        common.SPACE_AFTER_COMMA = false;
+        indent.INDENT_SIZE = 2;
+        indent.CONTINUATION_INDENT_SIZE = 6;
+        indent.TAB_SIZE = 4;
+        indent.USE_TAB_CHARACTER = true;
+        com.intellij.application.options.CodeStyle.doWithTemporarySettings(project, settings, () ->
+            WriteCommandAction.runWriteCommandAction(project, () -> { manager.reformat(file); }));
+        check(file.getText().contains("shade(\n\t  float x,\n\t  float y\n)\n{\n  return max (\n\t\tx,\n\t\ty\n  );"),
+            "GLSL style overrides: " + file.getText());
+        WriteCommandAction.runWriteCommandAction(project, () -> { manager.reformat(file); });
+        check(file.getText().contains("float y\n) {\n    return max("), "GLSL style reset");
     }
 }

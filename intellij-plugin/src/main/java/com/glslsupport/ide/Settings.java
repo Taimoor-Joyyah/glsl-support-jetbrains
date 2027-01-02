@@ -69,6 +69,9 @@ public final class Settings implements PersistentStateComponent<Settings.Data> {
         public List<Pipeline> pipelineDefinitions = new ArrayList<>();
         public boolean diagnostics = true, builtins = true, colors = true, inlays = true, signatures = true,
                        semantic = true, onType = true, range = true, format = true, imported = false;
+        public boolean insertParentheses = true, literalHintsOnly, dimInactive = true, dimUnreachable = true,
+                       foldDirectives = true, foldComments = true;
+        public String ignoredUnusedPrefix = "";
         public Data() {
             for (var s : ShaderConfig.Stage.values()) stageMacros.put(s.name() + "_SHADER", s.name());
         }

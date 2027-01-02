@@ -30,20 +30,23 @@ public final class TraceInspector extends JPanel implements Disposable {
             e.getPresentation().setEnabledAndVisible(e.getData(CommonDataKeys.PSI_FILE) instanceof GlslLanguage.File);
         }
         public void actionPerformed(@NotNull AnActionEvent e) {
-            var file = e.getData(CommonDataKeys.PSI_FILE);
+            show(e.getData(CommonDataKeys.PSI_FILE), null);
+        }
+        static void show(PsiFile file, Diagnostics.Origin origin) {
             if (file == null || file.getVirtualFile() == null) return;
             var window = ToolWindowManager.getInstance(file.getProject()).getToolWindow("GLSL Inspector");
             if (window == null) return;
             var manager = window.getContentManager();
             for (var existing : manager.getContents()) {
-                if (existing.getComponent() instanceof TraceInspector trace && trace.file.equals(file.getVirtualFile())) {
+                if (existing.getComponent() instanceof TraceInspector trace && trace.file.equals(file.getVirtualFile())
+                    && Objects.equals(trace.origin, origin)) {
                     manager.setSelectedContent(existing);
                     window.activate(null);
                     return;
                 }
             }
-            var panel = new TraceInspector(file.getProject(), file.getVirtualFile());
-            var content = ContentFactory.getInstance().createContent(panel, "Trace · " + file.getName(), false);
+            var panel = new TraceInspector(file.getProject(), file.getVirtualFile(), origin);
+            var content = ContentFactory.getInstance().createContent(panel, "Trace · " + (origin == null ? file.getName() : origin.label()), false);
             content.setDescription(file.getVirtualFile().getPresentableUrl());
             content.setDisposer(panel);
             manager.addContent(content);
@@ -78,8 +81,13 @@ public final class TraceInspector extends JPanel implements Disposable {
     private boolean installing;
     private volatile boolean disposed;
     private ScheduledFuture<?> pending;
+    private final Diagnostics.Origin origin;
     TraceInspector(Project project, VirtualFile file) {
+        this(project, file, null);
+    }
+    private TraceInspector(Project project, VirtualFile file, Diagnostics.Origin origin) {
         super(new BorderLayout(4, 4));
+        this.origin = origin;
         this.project = project;
         this.file = file;
         deps = Set.of(file.getPath());
@@ -157,7 +165,18 @@ public final class TraceInspector extends JPanel implements Disposable {
         var psi = file.isValid() ? PsiManager.getInstance(project).findFile(file) : null;
         if (psi == null) throw new IllegalStateException("Shader is unavailable");
         var contexts = PipelineContexts.of(project);
-        var active = contexts.current(psi);
+        PipelineContexts.Context active;
+        if (origin == null) {
+            active = contexts.current(psi);
+        } else {
+            var root = ProjectAccess.psi(project, origin.root());
+            var pipeline = origin.pipeline() == null ? null : Settings.of(project).pipelines().get(origin.pipeline());
+            if (root == null || origin.pipeline() != null && pipeline == null)
+                throw new IllegalStateException("The diagnostic context is no longer available");
+            active = contexts.build(root, pipeline, origin.assigned(), origin.variantId());
+            if (!active.graph().files.containsKey(ProjectAccess.key(psi)))
+                throw new IllegalStateException("The shader is no longer included in this context");
+        }
         var choices = Settings.of(project).variants(active.root()).stream().map(v -> new Variant(v.id, v.name)).toList();
         var a = choices.stream().filter(v -> v.id().equals(leftId)).findFirst().orElse(null);
         var b = choices.stream().filter(v -> v.id().equals(rightId)).findFirst().orElse(null);

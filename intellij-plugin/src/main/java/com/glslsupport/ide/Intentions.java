@@ -4,7 +4,7 @@ import com.intellij.codeInsight.intention.IntentionAction;
 import com.intellij.openapi.editor.*;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.*;
-import java.nio.file.*;
+import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo;
 import java.util.*;
 import org.jetbrains.annotations.*;
 public final class Intentions {
@@ -32,125 +32,82 @@ public final class Intentions {
         }
         abstract void edit(Editor e, PsiFile f);
     }
-    public static final class Version extends Base implements com.intellij.codeInspection.LocalQuickFix {
-        public Version() {
-            super("Add #version directive");
+    public static final class Unsuppress extends Base {
+        public Unsuppress() { super("Remove GLSL inspection suppression"); }
+        private Editing.Change change(Editor e,PsiFile f) {
+            return InspectionSuppressions.remove(ProjectAccess.key(f),ProjectAccess.model(f),e.getCaretModel().getOffset());
         }
-        boolean enabled(Editor e, PsiFile f) {
-            return !ProjectAccess.model(f).hasVersion();
-        }
-        void edit(Editor e, PsiFile f) {
-            insert(e.getDocument());
-        }
-        private static void insert(Document document) {
-            document.insertString(0, "#version 460 core\n");
-        }
-        public @NotNull String getName() {
-            return getText();
-        }
-        public void applyFix(
-            @NotNull Project project, @NotNull com.intellij.codeInspection.ProblemDescriptor descriptor) {
-            var file = descriptor.getPsiElement().getContainingFile();
-            if (file != null && !ProjectAccess.model(file).hasVersion()) {
-                var manager = PsiDocumentManager.getInstance(project);
-                var document = manager.getDocument(file);
-                if (document != null) {
-                    insert(document);
-                    manager.commitDocument(document);
-                }
-            }
+        boolean enabled(Editor e,PsiFile f) { return change(e,f)!=null; }
+        void edit(Editor e,PsiFile f) {
+            var op=change(e,f);
+            if (op!=null) e.getDocument().replaceString(op.start(),op.end(),op.text());
         }
     }
-    public static final class Main extends Base {
-        public Main() {
-            super("Generate void main()");
-        }
-        boolean enabled(Editor e, PsiFile f) {
-            return ProjectAccess.model(f).symbols.stream().noneMatch(
-                s -> s.name().equals("main") && s.kind() == Syntax.Kind.FUNCTION);
-        }
-        void edit(Editor e, PsiFile f) {
-            e.getDocument().insertString(e.getDocument().getTextLength(), "\nvoid main() {\n}\n");
-        }
-    }
-    public static final class Extension extends Base {
-        public Extension() {
-            super("Add required #extension");
-        }
-        String extension(Editor e, PsiFile f) {
-            var m = ProjectAccess.model(f);
-            String n = m.word(m.indexAt(e.getCaretModel().getOffset()));
-            return Catalog.entries(n)
-                .stream()
-                .map(Catalog.Entry::extensions)
-                .filter(v -> !v.isEmpty())
-                .flatMap(v -> Arrays.stream(v.split(",")))
-                .filter(v -> Settings.of(f.getProject()).getState().includesEnabled
-                    || !Set.of("GL_GOOGLE_include_directive", "GL_ARB_shading_language_include").contains(v))
-                .filter(v -> !f.getText().contains("#extension " + v))
-                .findFirst()
-                .orElse(null);
-        }
-        boolean enabled(Editor e, PsiFile f) {
-            return extension(e, f) != null;
-        }
-        void edit(Editor e, PsiFile f) {
-            String ext = extension(e, f);
-            if (ext == null)
-                return;
-            var m = ProjectAccess.model(f);
-            int at = m.code.stream()
-                         .filter(t -> t.text().matches("(?s)#\\s*version\\b.*"))
-                         .mapToInt(Lexer.Token::end)
-                         .findFirst()
-                         .orElse(0);
-            e.getDocument().insertString(at, (at == 0 ? "" : "\n") + "#extension " + ext + " : require\n");
-        }
-    }
-    public static final class Include extends Base {
-        public Include() {
-            super("Create missing GLSL include");
-        }
-        Path target(Editor e, PsiFile f) {
-            if (f.getVirtualFile() == null || !Settings.of(f.getProject()).getState().includesEnabled)
+    public static final class Main implements IntentionAction {
+        @Override public @NotNull String getText() { return "Generate void main()"; }
+        @Override public @NotNull String getFamilyName() { return "GLSL Support"; }
+        @Override public boolean startInWriteAction() { return false; }
+
+        private InspectionRepairs.Choice choice(PsiFile file) {
+            if (!(file instanceof GlslLanguage.File) || !file.isWritable() || file.getVirtualFile() == null)
                 return null;
-            var graph = ProjectAccess.graph(f);
-            var key = ProjectAccess.key(f);
+            return InspectionRepairs.entryPoint(ProjectAccess.graph(file), ProjectAccess.key(file));
+        }
+        @Override public boolean isAvailable(@NotNull Project p, Editor editor, PsiFile file) {
+            return editor != null && choice(file) != null;
+        }
+        @Override public void invoke(@NotNull Project p, Editor editor, PsiFile file) {
+            var selected = choice(file);
+            if (selected != null)
+                InspectionFixes.verifiedRepair(p, file, Diagnostics.Revision.of(file), null, selected, null);
+        }
+        @Override public @NotNull IntentionPreviewInfo generatePreview(@NotNull Project p, @NotNull Editor e,
+                                                                      @NotNull PsiFile copy) {
+            if (copy.isPhysical() || copy == copy.getOriginalFile() || !copy.textMatches(copy.getOriginalFile()))
+                return IntentionPreviewInfo.EMPTY;
+            var selected = choice(copy.getOriginalFile());
+            if (selected == null) return IntentionPreviewInfo.EMPTY;
+            var edit = selected.edit();
+            return new IntentionPreviewInfo.CustomDiff(GlslLanguage.Type.INSTANCE, copy.getText(),
+                copy.getText() + edit.text());
+        }
+    }
+    public static final class Include implements IntentionAction {
+        public @NotNull String getText() { return "Create guarded header in…"; }
+        public @NotNull String getFamilyName() { return "GLSL include repairs"; }
+        public boolean startInWriteAction() { return false; }
+        public boolean isAvailable(@NotNull Project p, Editor e, PsiFile f) {
+            return e != null && HeaderCreation.available(f, e.getCaretModel().getOffset());
+        }
+        public void invoke(@NotNull Project p, Editor e, PsiFile f) {
+            if (!isAvailable(p, e, f)) return;
             int pos = e.getCaretModel().getOffset();
-            for (var inc : graph.files.get(key).includes)
-                if (pos >= inc.start() && pos <= inc.end() && graph.include(key, inc) == null) {
-                    if (!graph.includesAllowed(key, inc.start())) return null;
-                    var dirs = Workspace.includeDirectories(key, inc.system(), ProjectAccess.roots(f.getProject()));
-                    if (dirs.isEmpty() || inc.system() && dirs.size() != 1)
-                        return null;
-                    var parent = Path.of(dirs.getFirst());
-                    var resolved = Workspace.resolvePath(parent.toString(), inc.path());
-                    if (resolved == null)
-                        return null;
-                    var next = Path.of(resolved);
-                    if (next.startsWith(parent) && !next.equals(parent) && Files.isDirectory(parent)
-                        && Files.isWritable(parent) && !Files.exists(next, LinkOption.NOFOLLOW_LINKS)
-                        && !Path.of(inc.path()).isAbsolute())
-                        return next;
-                }
-            return null;
+            var revision = Diagnostics.Revision.of(f);
+            var choices = HeaderCreation.destinations(f, pos);
+            java.util.function.Consumer<java.nio.file.Path> select = path ->
+                Actions.preview(p, getText(), () -> {
+                    if (!f.isValid() || !revision.equals(Diagnostics.Revision.of(f)))
+                        throw new IllegalArgumentException("The include changed. Run the action again.");
+                    return HeaderCreation.prepare(f, pos, path);
+                });
+            if (choices.size() == 1) select.accept(choices.getFirst());
+            else if (!choices.isEmpty())
+                com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createPopupChooserBuilder(choices)
+                    .setTitle("Choose the new header location").setItemChosenCallback(select::accept)
+                    .createPopup().showInBestPositionFor(e);
         }
-        boolean enabled(Editor e, PsiFile f) {
-            return target(e, f) != null;
-        }
-        void edit(Editor e, PsiFile f) {
-            var path = target(e, f);
-            if (path == null)
-                return;
+        @Override
+        public @NotNull IntentionPreviewInfo generatePreview(@NotNull Project p, @NotNull Editor e,
+                                                            @NotNull PsiFile copy) {
+            var file = copy.getOriginalFile();
+            if (!copy.textMatches(file)) return IntentionPreviewInfo.EMPTY;
             try {
-                var dir = com.intellij.openapi.vfs.VfsUtil.createDirectoryIfMissing(path.getParent().toString());
-                if (dir != null) {
-                    var file = dir.createChildData(this, path.getFileName().toString());
-                    com.intellij.openapi.vfs.VfsUtil.saveText(
-                        file, Editing.header(Settings.relative(f.getProject(), path.toString())));
-                }
-            } catch (java.io.IOException ex) {
-                throw new com.intellij.util.IncorrectOperationException(ex);
+                var preview = HeaderCreation.preview(file, e.getCaretModel().getOffset());
+                if (preview == null) return IntentionPreviewInfo.EMPTY;
+                return new IntentionPreviewInfo.CustomDiff(GlslLanguage.Type.INSTANCE,
+                    Settings.relative(p, preview.path()), "", preview.after());
+            } catch (IllegalArgumentException ignored) {
+                return IntentionPreviewInfo.EMPTY;
             }
         }
     }

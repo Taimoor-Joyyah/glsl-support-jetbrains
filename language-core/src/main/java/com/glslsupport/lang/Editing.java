@@ -11,11 +11,48 @@ public final class Editing {
         Set.of("=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|=");
     private static final Set<String> EXITS = Set.of("return", "break", "continue", "discard",
         "terminateInvocation", "terminateRayEXT", "ignoreIntersectionEXT");
-    private static final java.util.regex.Pattern MACRO_DIRECTIVE =
-        java.util.regex.Pattern.compile("#\\s*(define|undef)\\s+([A-Za-z_]\\w*)");
     private Editing() {}
     public record Change(String file, int start, int end, String text) {}
-    public record Finding(int start, int end, String message) {}
+    public enum Rule {
+        UNUSED_LOCAL("GlslUnusedLocal"), SHADOWING("GlslShadowing"), DUPLICATE_MACRO("GlslDuplicateMacro"),
+        UNREACHABLE_CODE("GlslUnreachableCode"), MISSING_VERSION("GlslMissingVersion"),
+        CLAMP_BOUNDS("GlslClampBounds"), SMOOTHSTEP_EDGES("GlslSmoothstepEdges"),
+        INTEGER_DIVISION("GlslIntegerDivision"), MATH_DOMAIN("GlslMathDomain"), POW_DOMAIN("GlslPowDomain"),
+        EMPTY_CONTROL_BODY("GlslEmptyControlBody"),
+        UNUSED_PARAMETER("GlslUnusedParameter"),
+        CONDITIONAL_MACRO("GlslConditionalMacro"),
+        ASSIGNMENT_IN_CONDITION("GlslAssignmentInCondition"),
+        ZERO_DIVISOR("GlslZeroDivisor"),
+        ZERO_NORMALIZE("GlslZeroNormalize"),
+        SINGULAR_INVERSE("GlslSingularInverse"),
+        SHIFT_COUNT("GlslShiftCount"),
+        BITFIELD_RANGE("GlslBitfieldRange"),
+        UNSIGNED_ZERO_COMPARISON("GlslUnsignedZeroComparison"),
+        DISCARDED_RESULT("GlslDiscardedResult"),
+        SELF_ASSIGNMENT("GlslSelfAssignment"),
+        OVERLAPPING_OUTPUTS("GlslOverlappingOutputs"),
+        TEXEL_FETCH_BOUNDS("GlslTexelFetchBounds"),
+        DIVERGENT_BARRIER("GlslDivergentBarrier"),
+        DERIVATIVE_IN_BRANCH("GlslDerivativeInBranch");
+
+        private final String id;
+        Rule(String id) { this.id = id; }
+        public String id() { return id; }
+    }
+    /** Source sites use half-open UTF-16 offsets in the workspace snapshot. */
+    public record Site(String file, int start, int end) {
+        static Site name(String file, Syntax.Symbol symbol) {
+            return new Site(file, symbol.at(), symbol.at() + symbol.name().length());
+        }
+    }
+    public record Finding(Rule rule, int start, int end, String message, List<Site> related) {
+        public Finding {
+            related = List.copyOf(related);
+        }
+        Finding(Rule rule, int start, int end, String message) {
+            this(rule, start, end, message, List.of());
+        }
+    }
     public static String guard(String path) {
         String normalized = Workspace.path(path);
         var hash = new CRC32();
@@ -305,51 +342,117 @@ public final class Editing {
         if (output != null) call = type + " " + output.name() + " = " + call;
         return List.of(new Change(file, start, end, call), new Change(file, fn.start(), fn.start(), definition));
     }
+    /** Compute a fresh result. IDE tools share Workspace.inspections instead. */
     public static List<Finding> inspect(Workspace w, String file) {
+        return inspect(w, file, () -> {});
+    }
+    static List<Finding> inspect(Workspace w, String file, Runnable checkCancelled) {
         var f = w.files.get(file);
+        if (f.code.isEmpty()) return List.of();
         var found = new ArrayList<Finding>();
-        var defined = new HashSet<String>();
-        var localNames = new HashSet<String>();
-        for (var s : f.symbols)
-            if (s.kind() == LOCAL) localNames.add(s.name());
-        var used = new HashSet<Integer>();
+        if (missingVersion(w, file, f)) {
+            var first = f.code.getFirst();
+            found.add(new Finding(Rule.MISSING_VERSION, first.start(), first.end(), "Missing #version directive"));
+        }
+        var used = new BitSet();
+        var active = w.inspectionSites(file);
+        var math = new NumericInspections(w, file, found);
+        var checks = new ShaderInspections(w, file, found, active, math);
+        found.addAll(w.conditionFindings(file));
         boolean controlFlow = false;
         for (int i = 0; i < f.code.size(); i++) {
+            if ((i & 255) == 0) checkCancelled.run();
             var t = f.code.get(i);
-            if (!controlFlow && t.kind() == Lexer.Kind.WORD)
-                controlFlow = t.text().equals("if") || t.text().equals("while") || EXITS.contains(t.text());
-            if (t.kind() == Lexer.Kind.DIRECTIVE && w.active(file, t.start())) {
-                var m = MACRO_DIRECTIVE.matcher(t.text());
-                if (!m.lookingAt())
-                    continue;
-                if (m.group(1).equals("undef"))
-                    defined.remove(m.group(2));
-                else if (!defined.add(m.group(2)))
-                    found.add(new Finding(t.start() + m.start(2), t.start() + m.end(2),
-                        "Duplicate macro definition '" + m.group(2) + "'"));
-            } else if (f.ident(i) && localNames.contains(t.text()) && f.declaration(t.start()) == null
-                       && !f.word(i - 1).equals(".")) {
-                for (var hit : w.resolve(file, t.start()))
-                    if (hit.symbol().kind() == LOCAL) used.add(hit.symbol().at());
-            }
+            checks.visit(i);
+            if (t.kind() == Lexer.Kind.WORD) {
+                if (!controlFlow)
+                    controlFlow = t.text().equals("if") || t.text().equals("while") || EXITS.contains(t.text());
+                if (f.word(i + 1).equals("(")) math.call(i);
+                markLocalUse(w, file, f, i, used);
+            } else if (t.text().equals("/") && f.word(i - 2).equals("=")) math.integerDivision(i - 2);
         }
+        int count = 0;
         for (var s : f.symbols) {
-            if (s.kind() != LOCAL || !w.active(file, s.at()) || !w.certain(file, s.at()))
+            if ((count++ & 255) == 0) checkCancelled.run();
+            if (s.kind() != LOCAL && s.kind() != MACRO && s.kind() != PARAMETER) continue;
+            if (!active.test(s.at())) continue;
+            int end = s.at() + s.name().length();
+            if (s.kind() == MACRO) {
+                var prior = w.previousDefinition(file, s.start());
+                if (prior != null)
+                    found.add(new Finding(Rule.DUPLICATE_MACRO, s.at(), end,
+                        "Duplicate macro definition '" + s.name() + "'", List.of(Site.name(prior.file(), prior.symbol()))));
                 continue;
-            if (!used.contains(s.at()) && !w.mayExpand(s.name()))
-                found.add(new Finding(s.at(), s.at() + s.name().length(), "Unused local '" + s.name() + "'"));
-            var candidates = f.named(s.name());
-            if (candidates.size() > 1 && candidates.stream().anyMatch(other -> other.at() < s.at()
-                    && (other.local() || other.kind() == GLOBAL || other.kind() == FIELD && Workspace.exposedField(f, other))
-                    && other.scopeStart() < s.scopeStart() && other.scopeEnd() > s.at() && w.active(file, other.at())))
-                found.add(
-                    new Finding(s.at(), s.at() + s.name().length(), "Declaration shadows '" + s.name() + "'"));
+            }
+            if (s.kind() == PARAMETER) {
+                if (!used.get(s.at()) && !w.mayExpand(s.name()) && !mayReadInInclude(w, file, f, s)) checks.parameter(s);
+                continue;
+            }
+            // During typing an unfinished scope or statement can still acquire uses.
+            int scope = f.indexAt(s.scopeStart());
+            if (!f.word(f.indexAt(s.end()) - 1).equals(";") ||
+                f.word(scope).equals("{") && f.match[scope] < 0) continue;
+            if (!used.get(s.at()) && !w.mayExpand(s.name()) && !mayReadInInclude(w, file, f, s))
+                found.add(new Finding(Rule.UNUSED_LOCAL, s.at(), end, "Unused local '" + s.name() + "'"));
+            var hidden = hiddenDeclaration(w, file, f, s);
+            if (hidden != null)
+                found.add(new Finding(Rule.SHADOWING, s.at(), end, "Declaration shadows '" + s.name() + "'",
+                    List.of(Site.name(hidden.file(), hidden.symbol()))));
         }
         if (controlFlow)
-            for (var span : unreachable(f, at -> w.active(file, at)))
-                if (w.active(file, span.start()))
-                    found.add(new Finding(span.start(), span.end(), "Unreachable code"));
-        return found;
+            for (var span : deadCode(f, at -> w.active(file, at), checkCancelled)) {
+                var cause = f.code.get(span.cause());
+                if (w.certain(file, cause.start()) && w.certain(file, span.start()) && w.certain(file, span.end() - 1))
+                    found.add(new Finding(Rule.UNREACHABLE_CODE, span.start(), span.end(), "Unreachable code",
+                        List.of(new Site(file, cause.start(), cause.end()))));
+            }
+        checkCancelled.run();
+        return List.copyOf(found);
+    }
+
+    private static boolean missingVersion(Workspace w, String file, Syntax f) {
+        if (f.hasVersion() || !w.needsSourceVersion(file)) return false;
+        var first = f.code.getFirst();
+        if (first.kind() == Lexer.Kind.DIRECTIVE && "version".startsWith(first.text().substring(1).strip())) return false;
+        if (ShaderConfig.Stage.fromPath(file).isPresent()) return true;
+        return file.toLowerCase(Locale.ROOT).endsWith(".glsl") && f.named("main").stream().anyMatch(s ->
+            s.kind() == FUNCTION && w.active(file, s.at()) && f.word(f.indexAt(s.end()) - 1).equals("}"));
+    }
+
+    private static void markLocalUse(Workspace w, String file, Syntax f, int i, BitSet used) {
+        var t = f.code.get(i);
+        var named = f.named(t.text());
+        if (named.isEmpty() || f.word(i - 1).equals(".")) return;
+        // A single local wins inside its lexical scope. Shadowed names need full binding resolution.
+        if (named.size() == 1) {
+            var local = named.getFirst();
+            if (local.local() && local.at() < t.start() && t.start() < local.scopeEnd()
+                && w.active(file, t.start())) used.set(local.at());
+        } else if (f.declaration(t.start()) == null) {
+            for (var hit : w.resolve(file, t.start()))
+                if (hit.file().equals(file) && hit.symbol().local()) used.set(hit.symbol().at());
+        }
+    }
+
+    private static boolean mayReadInInclude(Workspace w, String file, Syntax f, Syntax.Symbol s) {
+        for (var inc : f.includes)
+            if (inc.start() > s.at() && inc.start() < s.scopeEnd() && w.active(file, inc.start())) return true;
+        return false;
+    }
+
+    private static Workspace.Location hiddenDeclaration(Workspace w, String file, Syntax f, Syntax.Symbol s) {
+        var candidates = f.named(s.name());
+        Syntax.Symbol hidden = null;
+        for (var other : candidates) {
+            if (other.at() >= s.at()) break;
+            boolean exposed = other.kind() == FIELD && Workspace.exposedField(f, other);
+            if (!exposed && !(other.local() || other.kind() == GLOBAL)) continue;
+            if (!exposed && (other.scopeStart() >= s.scopeStart() || other.scopeEnd() <= s.at())) continue;
+            if (!w.active(file, other.at()) || !w.certain(file, other.at())) continue;
+            if (hidden == null || other.local() && (!hidden.local() || other.scopeStart() > hidden.scopeStart()))
+                hidden = other;
+        }
+        return hidden != null ? new Workspace.Location(file, hidden) : w.earlierHeaderGlobal(file, s);
     }
 
     public static List<Syntax.Span> unreachable(Syntax f) {
@@ -357,11 +460,17 @@ public final class Editing {
         return unreachable(f, conditions::active);
     }
     public static List<Syntax.Span> unreachable(Syntax f, java.util.function.IntPredicate active) {
-        var ranges = new ArrayList<Syntax.Span>();
+        return deadCode(f, active, () -> {}).stream()
+            .map(s -> new Syntax.Span(s.start(), s.end(), "unreachable")).toList();
+    }
+    private record DeadCode(int start, int end, int cause) {}
+    private static List<DeadCode> deadCode(Syntax f, java.util.function.IntPredicate active, Runnable checkCancelled) {
+        var ranges = new ArrayList<DeadCode>();
         var code = new ArrayList<Integer>();
         var position = new int[f.code.size()];
         Arrays.fill(position, -1);
         for (int i = 0; i < f.code.size(); i++) {
+            if ((i & 255) == 0) checkCancelled.run();
             var t = f.code.get(i);
             if (t.kind() == Lexer.Kind.DIRECTIVE || !active.test(t.start()))
                 continue;
@@ -369,6 +478,7 @@ public final class Editing {
             code.add(i);
         }
         for (int i = 1; i < code.size(); i++) {
+            if ((i & 255) == 0) checkCancelled.run();
             int token = code.get(i);
             String word = f.word(token);
             if ((word.equals("if") || word.equals("while")) && i + 4 < code.size()
@@ -376,16 +486,16 @@ public final class Editing {
                 && f.word(code.get(i + 4)).equals("{")) {
                 int open = code.get(i + 4), close = f.match[open];
                 if (close > open && position[close] >= 0) {
-                    if (f.word(code.get(i + 2)).equals("false"))
-                        ranges.add(
-                            new Syntax.Span(f.code.get(open).end(), f.code.get(close).start(), "unreachable"));
+                    if (f.word(code.get(i + 2)).equals("false") && position[close] > i + 5)
+                        ranges.add(new DeadCode(f.code.get(code.get(i + 5)).start(),
+                            f.code.get(code.get(position[close] - 1)).end(), code.get(i + 2)));
                     int after = position[close] + 1;
                     if (word.equals("if") && f.word(code.get(i + 2)).equals("true") && after + 1 < code.size()
                         && f.word(code.get(after)).equals("else") && f.word(code.get(after + 1)).equals("{")) {
                         int other = code.get(after + 1), end = f.match[other];
-                        if (end > other)
-                            ranges.add(
-                                new Syntax.Span(f.code.get(other).end(), f.code.get(end).start(), "unreachable"));
+                        if (end > other && position[end] > after + 2)
+                            ranges.add(new DeadCode(f.code.get(code.get(after + 2)).start(),
+                                f.code.get(code.get(position[end] - 1)).end(), code.get(i + 2)));
                     }
                 }
             }
@@ -404,19 +514,19 @@ public final class Editing {
                 j++;
             }
             if (j > first) {
-                ranges.add(new Syntax.Span(
-                    f.code.get(code.get(first)).start(), f.code.get(code.get(j - 1)).end(), "unreachable"));
+                ranges.add(new DeadCode(
+                    f.code.get(code.get(first)).start(), f.code.get(code.get(j - 1)).end(), token));
                 i = j - 1;
             }
         }
-        ranges.sort(Comparator.comparingInt(Syntax.Span::start));
-        var merged = new ArrayList<Syntax.Span>();
+        ranges.sort(Comparator.comparingInt(DeadCode::start));
+        var merged = new ArrayList<DeadCode>();
         for (var range : ranges) {
             if (range.end() <= range.start())
                 continue;
             if (!merged.isEmpty() && range.start() <= merged.getLast().end()) {
                 var prior = merged.removeLast();
-                merged.add(new Syntax.Span(prior.start(), Math.max(prior.end(), range.end()), "unreachable"));
+                merged.add(new DeadCode(prior.start(), Math.max(prior.end(), range.end()), prior.cause()));
             } else
                 merged.add(range);
         }

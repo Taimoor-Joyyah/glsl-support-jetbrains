@@ -143,10 +143,15 @@ public final class Calls {
                         names.add(words[words.length - 1]);
                     }
             }
+            boolean literals = Settings.of(file.getProject()).getState().literalHintsOnly;
             int first = open + 1;
             for (int j = 0; j < Math.min(names.size(), args.size()); j++) {
                 String name = names.get(j);
-                if (!f.word(first).equals(name))
+                int end = args.get(j);
+                boolean literal = end == first && Set.of("true", "false").contains(f.word(first))
+                    || end < f.code.size() && f.code.get(end).kind() == Lexer.Kind.NUMBER
+                        && (end == first || end == first + 1 && Set.of("+", "-").contains(f.word(first)));
+                if ((!literals || literal) && !f.word(first).equals(name))
                     sink.addPresentation(new InlineInlayPosition(f.code.get(first).start(), false, 0),
                         null, null, HintFormat.Companion.getDefault(), tree -> {
                             tree.text(name + ":", null);

@@ -204,9 +204,9 @@ public final class PipelinePanel extends JPanel {
     }
     private String effectiveStage(Settings.StageFile b) {
         var state = Settings.of(project).getState();
-        return effectiveStage(b, state.fallback, state.stageMacros);
+        return effectiveStage(project, b, state.fallback, state.stageMacros);
     }
-    private String effectiveStage(Settings.StageFile b, String fallback, Map<String,String> macros) {
+    private static String effectiveStage(Project project, Settings.StageFile b, String fallback, Map<String,String> macros) {
         if (!b.stage.isBlank()) return b.stage;
         if (com.glslsupport.lang.Workspace.resolvePath("", b.file) == null) return "";
         String path = Settings.relative(project, b.file);
@@ -301,7 +301,9 @@ public final class PipelinePanel extends JPanel {
     }
     void apply() throws ConfigurationException {
         var data = Settings.of(project).getState();
+        if (!modified()) return;
         apply(data.fallback, data.stageMacros);
+        Settings.of(project).changed();
     }
     void apply(String fallback, Map<String,String> macros) throws ConfigurationException {
         var data = Settings.of(project).getState();
@@ -311,7 +313,18 @@ public final class PipelinePanel extends JPanel {
             throw new ConfigurationException(
                 "Another editor saved these pipelines. Reload or reset before saving your changes.");
         store();
-        for (var p : draft.values()) {
+        validate(project, draft.values(), fallback, macros);
+        if (!editing) return;
+        var settings = Settings.of(project);
+        settings.getState().pipelineDefinitions =
+            new ArrayList<>(draft.values().stream().map(Settings.Pipeline::copy).toList());
+        settings.getState().pipelines.clear();
+        original = snapshot();
+        persisted = storedSnapshot();
+    }
+    static void validate(Project project, Collection<Settings.Pipeline> pipelines, String fallback,
+                         Map<String,String> macros) throws ConfigurationException {
+        for (var p : pipelines) {
             for (String macro : p.definitions.keySet())
                 if (!macro.matches("[A-Za-z_]\\w*"))
                     throw new ConfigurationException("Invalid definition in " + p.name + ": " + macro);
@@ -319,19 +332,11 @@ public final class PipelinePanel extends JPanel {
             for (var b : p.stages) {
                 if (com.glslsupport.lang.Workspace.resolvePath("", b.file) == null)
                     throw new ConfigurationException("Invalid shader path in " + p.name + ": " + b.file);
-                String stage = effectiveStage(b, fallback, macros);
+                String stage = effectiveStage(project, b, fallback, macros);
                 if (!stage.isBlank() && !assigned.add(stage))
                     throw new ConfigurationException("Duplicate stage " + stage + " in " + p.name);
             }
         }
-        if (!editing) return;
-        var settings = Settings.of(project);
-        settings.getState().pipelineDefinitions =
-            new ArrayList<>(draft.values().stream().map(Settings.Pipeline::copy).toList());
-        settings.getState().pipelines.clear();
-        settings.changed();
-        original = snapshot();
-        persisted = storedSnapshot();
     }
     public static final class Window implements ToolWindowFactory {
         public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow window) {

@@ -13,6 +13,26 @@ import javax.swing.*;
 import org.jetbrains.annotations.NotNull;
 
 public final class Variants implements ToolWindowFactory {
+    static void open(Project project, Diagnostics.Origin origin, boolean focusVersion) {
+        var root = ProjectAccess.psi(project, origin.root());
+        var window = ToolWindowManager.getInstance(project).getToolWindow("Shader Variants");
+        if (window == null || root == null || root.getVirtualFile() == null) return;
+        new OpenFileDescriptor(project, root.getVirtualFile()).navigate(true);
+        window.activate(() -> {
+            if (project.isDisposed()) return;
+            for (var content : window.getContentManager().getContents()) {
+                if (!(content.getComponent() instanceof Panel panel)) continue;
+                panel.refresh();
+                if (panel.file == null || !ProjectAccess.key(panel.file).equals(origin.root())) continue;
+                panel.selectedId = origin.variantId();
+                panel.refresh();
+                if (focusVersion && panel.version.getEditor() instanceof JSpinner.DefaultEditor editor) {
+                    editor.getTextField().requestFocusInWindow();
+                    editor.getTextField().selectAll();
+                }
+            }
+        });
+    }
     public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow window) {
         var panel = new Panel(project);
         window.getContentManager().addContent(ContentFactory.getInstance().createContent(panel, "", false));
@@ -57,13 +77,13 @@ public final class Variants implements ToolWindowFactory {
                     var f = options();
                     if (label.equals("Add")) {
                         String n = Messages.showInputDialog(p, "Variant name", "Add Shader Variant", null);
-                        if (n != null && !n.isBlank() && f.variants.stream().noneMatch(v -> v.name.equals(n))) {
-                            var v = new Settings.Variant();
-                            v.id = UUID.randomUUID().toString();
-                            v.name = n;
-                            f.variants.add(v);
-                            selectedId = v.id;
-                        }
+                        if (n == null || n.isBlank() || f.variants.stream().anyMatch(v -> v.name.equals(n.strip())))
+                            return;
+                        var v = new Settings.Variant();
+                        v.id = UUID.randomUUID().toString();
+                        v.name = n.strip();
+                        f.variants.add(v);
+                        selectedId = v.id;
                     } else if (label.equals("Rename")) {
                         var v = f.variants.get(variant.getSelectedIndex());
                         String n = Messages.showInputDialog(
@@ -72,17 +92,19 @@ public final class Variants implements ToolWindowFactory {
                             || f.variants.stream().anyMatch(other -> other != v && other.name.equals(n.strip())))
                             return;
                         v.name = n.strip();
-                    } else if (label.equals("Remove") && f.variants.size() > 1) {
+                    } else if (label.equals("Remove")) {
+                        if (f.variants.size() <= 1) return;
                         f.variants.removeIf(v -> v.id.equals(selectedId));
                         if (Objects.equals(f.active, selectedId))
                             f.active = f.variants.getFirst().id;
                         selectedId = f.active;
                     } else if (label.equals("Set active")) {
-                        save();
+                        save(f);
                         f.active = selectedId;
                         PipelineContexts.of(p).clearVariantOverride(file);
                     } else if (label.equals("Apply"))
-                        save();
+                        save(f);
+                    cfg.getState().files.put(Settings.relative(p, ProjectAccess.key(file)), f);
                     cfg.changed();
                     DaemonCodeAnalyzer.getInstance(p).restart(file, "GLSL variant changed");
                     refresh();
@@ -107,18 +129,19 @@ public final class Variants implements ToolWindowFactory {
             });
         }
         Settings.FileOptions options() {
-            var f = Settings.of(p).getState().files.computeIfAbsent(
-                Settings.relative(p, ProjectAccess.key(file)), k -> new Settings.FileOptions());
-            if (f.variants.isEmpty())
-                f.variants.add(new Settings.Variant());
+            var existing = Settings.of(p).getState().files.get(Settings.relative(p, ProjectAccess.key(file)));
+            if (existing != null && !existing.variants.isEmpty()) return existing;
+            // Opening a diagnostic or cancelling a new variant must leave project settings untouched.
+            var f = new Settings.FileOptions();
+            f.variants.add(new Settings.Variant());
             return f;
         }
-        void save() {
+        void save(Settings.FileOptions f) {
             macros.commit();
             int i = variant.getSelectedIndex();
             if (i < 0)
                 return;
-            var v = options().variants.get(i);
+            var v = f.variants.get(i);
             v.stage = stage.getSelectedIndex() == 0 ? "" : stage.getSelectedItem().toString();
             v.target =
                 target.getSelectedIndex() == 0 ? -1 : SettingsUI.target(target.getSelectedItem().toString());

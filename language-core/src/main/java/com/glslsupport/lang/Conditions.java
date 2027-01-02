@@ -21,6 +21,7 @@ public final class Conditions {
     /** One preprocessor state follows translation order through nested includes. */
     static final class State {
         final Map<String, Macro> values = new HashMap<>();
+        final Map<String, Workspace.Location> definitions = new HashMap<>();
         final Map<String, String> initial;
         Definition latest;
         boolean certain = true;
@@ -77,6 +78,51 @@ public final class Conditions {
     private static final Pattern EXTENSION =
         Pattern.compile("(GL_GOOGLE_include_directive|GL_ARB_shading_language_include|all)\\s*:\\s*(require|enable|warn|disable)");
     private final List<int[]> inactive = new ArrayList<>();
+    final List<Editing.Finding> conditionFindings = new ArrayList<>();
+    private static final Pattern SWITCH = Pattern.compile(
+        "#\\s*(?:if|elif)\\s+!?\\s*([A-Za-z_]\\w{2,63})(?:\\s*(?:==|!=|>=?|<=?)\\s*[0-9]+)?\\s*");
+    // Called only for a branch that actually evaluates the condition.
+    private boolean condition(Lexer.Token token, String expression, State state) {
+        boolean result = evaluate(expression, state);
+        if (!state.certain || token.text().length() > 256) return result;
+        var match = SWITCH.matcher(token.text());
+        if (!match.matches()) return result;
+        String name = match.group(1), alternative = null;
+        if (reserved(name) || state.values.containsKey(name)) return result;
+        for (var defined : state.values.keySet()) {
+            if (reserved(defined) || !oneEdit(name, defined)) continue;
+            if (alternative != null) return result;
+            alternative = defined;
+        }
+        if (alternative != null) {
+            var prior = state.definitions.get(alternative);
+            conditionFindings.add(new Editing.Finding(Editing.Rule.CONDITIONAL_MACRO,
+                token.start() + match.start(1), token.start() + match.end(1),
+                "Unknown condition macro '" + name + "'. Did you mean '" + alternative + "'?",
+                prior == null ? List.of() : List.of(Editing.Site.name(prior.file(), prior.symbol()))));
+        }
+        return result;
+    }
+    private static boolean reserved(String name) {
+        return name.startsWith("GL_") || name.startsWith("gl_") || name.contains("__")
+            || name.equals("defined") || name.equals("VULKAN");
+    }
+    private static boolean oneEdit(String a, String b) {
+        if (a.length() < b.length()) return oneEdit(b, a);
+        if (a.length() - b.length() > 1 || a.equals(b)) return false;
+        int i = 0;
+        while (i < b.length() && a.charAt(i) == b.charAt(i)) i++;
+        if (a.length() > b.length()) return a.regionMatches(i + 1, b, i, b.length() - i);
+        return a.regionMatches(i + 1, b, i + 1, b.length() - i - 1)
+            || i + 1 < b.length() && a.charAt(i) == b.charAt(i + 1) && a.charAt(i + 1) == b.charAt(i)
+                && a.regionMatches(i + 2, b, i + 2, b.length() - i - 2);
+    }
+    // The live definition travels through includes. Keep the predecessor at each
+    // redefinition, even when a later #undef removes it from the live map.
+    private final Map<Integer, Workspace.Location> redefinitions = new HashMap<>();
+    Workspace.Location previousDefinition(int directive) {
+        return redefinitions.get(directive);
+    }
     private final NavigableMap<Integer, Definition> changes = new TreeMap<>();
     private final Map<String,String> predefined;
     private final NavigableMap<Integer,Boolean> extensionChanges = new TreeMap<>();
@@ -123,7 +169,7 @@ public final class Conditions {
                     if (active && includeIndex == before) state.certain = false;
                 }
                 case "if", "ifdef", "ifndef" -> {
-                    boolean cond = active && (directive.equals("if") ? evaluate(arg, state)
+                    boolean cond = active && (directive.equals("if") ? condition(t, arg, state)
                                                           : values.containsKey(name) != directive.equals("ifndef"));
                     branches.push(new Branch(active, cond));
                     active = active && cond;
@@ -131,7 +177,7 @@ public final class Conditions {
                 case "elif", "else" -> {
                     if (!branches.isEmpty()) {
                         var b = branches.pop();
-                        boolean cond = b.parent && !b.taken && (directive.equals("else") || evaluate(arg, state));
+                        boolean cond = b.parent && !b.taken && (directive.equals("else") || condition(t, arg, state));
                         branches.push(new Branch(b.parent, b.taken || cond));
                         active = b.parent && cond;
                     } else state.certain = false;
@@ -143,6 +189,11 @@ public final class Conditions {
                 }
                 case "define" -> {
                     if (active && !name.isEmpty()) {
+                        var symbol = file.declaration(t.start() + matcher.start(2));
+                        if (symbol != null && symbol.kind() == Syntax.Kind.MACRO && symbol.name().equals(name)) {
+                            var old = state.definitions.put(name, new Workspace.Location(path, symbol));
+                            if (old != null) redefinitions.put(t.start(), old);
+                        } else state.definitions.remove(name);
                         var macro = Macro.definition(arg.substring(name.length()));
                         values.put(name, macro);
                         state.latest = new Definition(name, macro, path, t.start(), prior);
@@ -150,6 +201,7 @@ public final class Conditions {
                 }
                 case "undef" -> {
                     if (active) {
+                        state.definitions.remove(name);
                         values.remove(name);
                         state.latest = new Definition(name, null, path, t.start(), prior);
                     }

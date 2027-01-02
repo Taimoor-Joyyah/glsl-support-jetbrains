@@ -1,13 +1,14 @@
 <idea-plugin require-restart="true" url="https://github.com/Taimoor-Joyyah/glsl-support-jetbrains">
     <id>com.glslsupport.language</id>
     <name>GLSL Support (OpenGL/Vulkan)</name>
-    <version>1.4.0</version>
+    <version>1.5.0</version>
     <vendor email="mtaimoor0167@gmail.com" url="https://github.com/Taimoor-Joyyah">Taimoor Joyyah</vendor>
     <description><![CDATA[
         <p>Edit and validate OpenGL and Vulkan shaders with the bundled glslang compiler.</p>
         <ul>
             <li>Navigate shader symbols and includes, find usages and rename across project files.</li>
-            <li>Set GLSL code style, complete layout qualifiers and configure shader targets, variants and pipelines.</li>
+            <li>Customize GLSL code style with a live preview. Complete layout qualifiers and configure shader targets, variants and pipelines.</li>
+            <li>Find shader mistakes with 26 configurable inspections and preview fixes with Alt+Enter.</li>
             <li>Inspect block memory layouts, browse SPIR-V alongside the source and search the OpenGL reference. Visited pages are available offline.</li>
         </ul>
         <p>Requires IntelliJ Platform 2026.1 or later. One installer selects the native compiler for your IDE runtime.
@@ -16,14 +17,12 @@
         AI-assisted tools were used during development.</p>
     ]]></description>
     <change-notes><![CDATA[
-        <p>1.4.0</p>
+        <p>1.5.0</p>
         <ul>
-            <li>One universal ZIP for Windows, Linux and macOS. Windows ARM64, Linux x64 and ARM64, and macOS Intel and Apple Silicon are experimental.</li>
-            <li>Preview refactorings across guarded headers and shared shader fragments. Inline and Extract Function handle more common expressions.</li>
-            <li>Hover over a macro to see its definition and expansion in the current shader context.</li>
-            <li>Includes are now off by default, including on upgrade. Enable GLSL #include support under Languages &amp; Frameworks → GLSL Support → Includes. Existing paths are preserved.</li>
-            <li>Compiler and editor use the same stage and profile for pipeline configurations. Follow diagnostics to the failing source and context.</li>
-            <li>Rename, Inline and Extract Function check affected variants and pipelines before applying changes.</li>
+            <li>Configure 26 GLSL inspections in your IDE inspection profile. A new profile enables 22. The five original checks inherit your existing preferences.</li>
+            <li>Use Alt+Enter to compare fixes, inspect conflicting definitions and navigate to related declarations. The plugin rechecks edits against affected variants and pipelines.</li>
+            <li>Preview brace placement, indentation, alignment, spacing and blank lines in Editor → Code Style → GLSL. Reformatting keeps wrapped arguments and parameters indented in files and selections.</li>
+            <li>Start with Editor under GLSL Support to customize completion, hints, dimming, folding and unused names. Targets, Includes, Stage Macros and Pipelines have separate pages.</li>
         </ul>
     ]]></change-notes>
     <idea-version since-build="261"/>
@@ -84,15 +83,55 @@
         <typeDeclarationProvider implementation="com.glslsupport.ide.SymbolNavigation$Types"/>
         <definitionsScopedSearch implementation="com.glslsupport.ide.SymbolNavigation$Implementations"/>
         <callHierarchyProvider language="GLSL" implementationClass="com.glslsupport.ide.SymbolNavigation$Hierarchy"/>
-        <localInspection language="GLSL" shortName="GlslSupportAnalysis" displayName="GLSL declarations, directives and unreachable code" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections"/>
+        <localInspection language="GLSL" shortName="GlslUnusedLocal" displayName="Unused local variable" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$UnusedLocal"/>
+        <localInspection language="GLSL" shortName="GlslShadowing" displayName="Shadowed declaration" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$Shadowing"/>
+        <localInspection language="GLSL" shortName="GlslDuplicateMacro" displayName="Duplicate macro definition" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$DuplicateMacro"/>
+        <localInspection language="GLSL" shortName="GlslUnreachableCode" displayName="Unreachable statements" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$UnreachableCode"/>
+        <localInspection language="GLSL" shortName="GlslMissingVersion" displayName="Missing shader version" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$MissingVersion"/>
+        <localInspection language="GLSL" shortName="GlslEmptyControlBody" displayName="Empty if followed by a block" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$EmptyControlBody"/>
+        <localInspection language="GLSL" shortName="GlslUnusedParameter" displayName="Unused input parameter" groupName="GLSL" enabledByDefault="false" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$UnusedParameter"/>
+        <localInspection language="GLSL" shortName="GlslConditionalMacro" displayName="Possible typo in a condition macro" groupName="GLSL" enabledByDefault="false" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$ConditionalMacro"/>
+        <localInspection language="GLSL" shortName="GlslAssignmentInCondition" displayName="Assignment in an if condition" groupName="GLSL" enabledByDefault="false" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$AssignmentInCondition"/>
+        <localInspection language="GLSL" shortName="GlslClampBounds" displayName="Reversed clamp bounds" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$ClampBounds"/>
+        <localInspection language="GLSL" shortName="GlslSmoothstepEdges" displayName="Equal or reversed smoothstep edges" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$SmoothstepEdges"/>
+        <localInspection language="GLSL" shortName="GlslIntegerDivision" displayName="Integer division assigned to a float" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$IntegerDivision"/>
+        <localInspection language="GLSL" shortName="GlslZeroDivisor" displayName="Zero divisor" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$ZeroDivisor"/>
+        <localInspection language="GLSL" shortName="GlslMathDomain" displayName="Argument outside the mathematical function's domain" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$MathDomain"/>
+        <localInspection language="GLSL" shortName="GlslPowDomain" displayName="Undefined arguments to pow" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$PowDomain"/>
+        <localInspection language="GLSL" shortName="GlslZeroNormalize" displayName="Normalization of a zero vector" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$ZeroNormalize"/>
+        <localInspection language="GLSL" shortName="GlslSingularInverse" displayName="Inverse of a singular matrix" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$SingularInverse"/>
+        <localInspection language="GLSL" shortName="GlslShiftCount" displayName="Invalid shift count" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$ShiftCount"/>
+        <localInspection language="GLSL" shortName="GlslBitfieldRange" displayName="Bit field outside the operand" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$BitfieldRange"/>
+        <localInspection language="GLSL" shortName="GlslUnsignedZeroComparison" displayName="Unsigned comparison against zero" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$UnsignedZeroComparison"/>
+        <localInspection language="GLSL" shortName="GlslDiscardedResult" displayName="Discarded calculation result" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$DiscardedResult"/>
+        <localInspection language="GLSL" shortName="GlslSelfAssignment" displayName="Assignment to the same components" groupName="GLSL" enabledByDefault="true" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$SelfAssignment"/>
+        <localInspection language="GLSL" shortName="GlslOverlappingOutputs" displayName="Overlapping output arguments" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$OverlappingOutputs"/>
+        <localInspection language="GLSL" shortName="GlslTexelFetchBounds" displayName="Texel fetch outside texture bounds" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$TexelFetchBounds"/>
+        <localInspection language="GLSL" shortName="GlslDivergentBarrier" displayName="Workgroup barrier reached by only some invocations" groupName="GLSL" enabledByDefault="true" level="WARNING" implementationClass="com.glslsupport.ide.Inspections$DivergentBarrier"/>
+        <localInspection language="GLSL" shortName="GlslDerivativeInBranch" displayName="Derivative in a fragment-dependent branch" groupName="GLSL" enabledByDefault="false" level="WEAK WARNING" implementationClass="com.glslsupport.ide.Inspections$DerivativeInBranch"/>
+        <inspectionElementsMerger implementation="com.glslsupport.ide.Inspections$MigrateUnusedLocal"/>
+        <inspectionElementsMerger implementation="com.glslsupport.ide.Inspections$MigrateShadowing"/>
+        <inspectionElementsMerger implementation="com.glslsupport.ide.Inspections$MigrateDuplicateMacro"/>
+        <inspectionElementsMerger implementation="com.glslsupport.ide.Inspections$MigrateUnreachableCode"/>
+        <inspectionElementsMerger implementation="com.glslsupport.ide.Inspections$MigrateMissingVersion"/>
         <projectService serviceImplementation="com.glslsupport.ide.CompilerSupport"/>
-        <projectConfigurable id="glslsupport.settings" parentId="language" displayName="GLSL Support" instance="com.glslsupport.ide.SettingsUI"/>
+        <projectConfigurable id="glslsupport.settings" parentId="language" displayName="GLSL Support"
+                             instance="com.glslsupport.ide.SettingsUI"/>
+        <projectConfigurable id="glslsupport.settings.editor" parentId="glslsupport.settings" groupWeight="50"
+                             displayName="Editor" instance="com.glslsupport.ide.SettingsUI$Editor"/>
+        <projectConfigurable id="glslsupport.settings.targets" parentId="glslsupport.settings" groupWeight="40"
+                             displayName="Targets" instance="com.glslsupport.ide.SettingsUI$Targets"/>
+        <projectConfigurable id="glslsupport.settings.includes" parentId="glslsupport.settings" groupWeight="30"
+                             displayName="Includes" instance="com.glslsupport.ide.SettingsUI$Includes"/>
+        <projectConfigurable id="glslsupport.settings.stageMacros" parentId="glslsupport.settings" groupWeight="20"
+                             displayName="Stage Macros" instance="com.glslsupport.ide.SettingsUI$StageMacros"/>
+        <projectConfigurable id="glslsupport.settings.pipelines" parentId="glslsupport.settings" groupWeight="10"
+                             displayName="Pipelines" instance="com.glslsupport.ide.SettingsUI$Pipelines"/>
         <toolWindow id="Shader Variants" anchor="right" icon="/icons/variants.svg" factoryClass="com.glslsupport.ide.Variants"/>
         <toolWindow id="GLSL Pipelines" anchor="right" icon="/icons/pipeline.svg" factoryClass="com.glslsupport.ide.PipelinePanel$Window"/>
         <toolWindow id="GLSL Inspector" anchor="right" icon="/icons/inspector.svg" canCloseContents="true" factoryClass="com.glslsupport.ide.ShaderViews"/>
         <toolWindow id="OpenGL Docs" anchor="right" icon="/icons/docs.svg" factoryClass="com.glslsupport.ide.ReferenceDocs"/>
-        <intentionAction><className>com.glslsupport.ide.Intentions$Version</className><category>GLSL</category></intentionAction>
-        <intentionAction><className>com.glslsupport.ide.Intentions$Extension</className><category>GLSL</category></intentionAction>
+        <intentionAction><className>com.glslsupport.ide.Intentions$Unsuppress</className><category>GLSL</category></intentionAction>
         <intentionAction><className>com.glslsupport.ide.Intentions$Include</className><category>GLSL</category></intentionAction>
         <intentionAction><className>com.glslsupport.ide.Intentions$Main</className><category>GLSL</category></intentionAction>
         <intentionAction><className>com.glslsupport.ide.Intentions$Ifdef</className><category>GLSL</category></intentionAction>

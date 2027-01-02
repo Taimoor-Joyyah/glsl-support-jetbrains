@@ -171,7 +171,8 @@ public final class Appearance {
             var w = ProjectAccess.graph(file);
             String path = ProjectAccess.key(file);
             var f = w.files.get(path);
-            var dead = Editing.unreachable(f, at -> w.active(path, at));
+            var prefs = Settings.of(file.getProject()).getState();
+            var dead = prefs.dimUnreachable ? Editing.unreachable(f, at -> w.active(path, at)) : java.util.List.<Syntax.Span>of();
             int next = 0;
             var scheme = EditorColorsManager.getInstance().getGlobalScheme();
             var dimmed = new EnumMap<ShaderPalette, TextAttributes>(ShaderPalette.class);
@@ -181,7 +182,7 @@ public final class Appearance {
                     continue;
                 while (next < dead.size() && dead.get(next).end() <= t.start()) next++;
                 boolean fade =
-                    !w.active(path, t.start()) || next < dead.size() && dead.get(next).start() <= t.start();
+                    prefs.dimInactive && !w.active(path, t.start()) || next < dead.size() && dead.get(next).start() <= t.start();
                 var original = ShaderPalette.lexical(t);
                 var actual =
                     t.kind() == Lexer.Kind.WORD ? role(w, path, f, f.indexAt(t.start()), original) : original;

@@ -1,4 +1,4 @@
-param([string]$PreviousVersion='1.3.1',[string]$PreviousRevision='0beba9356beb042f122847157fcab14120094af2')
+param([string]$PreviousVersion='1.4.0',[string]$PreviousRevision='50720e98571109bdfd28a35dacf119d1df200b99')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 . "$PSScriptRoot/distribution.ps1"
